@@ -16,6 +16,7 @@ import com.lunaris.ansenuza.domain.model.Reservation;
 import com.lunaris.ansenuza.domain.repository.InvoiceRepository;
 import com.lunaris.ansenuza.domain.repository.ReservationRepository;
 import com.lunaris.ansenuza.domain.model.service.CuilCalculator;
+import com.lunaris.ansenuza.domain.model.service.BookingInvoiceAmount;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
@@ -57,13 +58,12 @@ public class IssueInvoiceUseCase {
         if (group.stream().anyMatch(item -> !item.isPaymentValidatedForBilling())) {
             throw new IllegalStateException("La factura solo puede emitirse después de confirmar el pago.");
         }
-        Reservation primary = primaryReservation(group, reservation);
+        Reservation primary = BookingInvoiceAmount.primaryReservation(group, reservation);
         if (primary.isBillingPaymentPartial()) {
             throw new com.lunaris.ansenuza.domain.exception.DomainValidationException(
                     "La reserva tiene saldo pendiente. Marcá el pago como completo antes de emitir.");
         }
-        BigDecimal invoiceAmount = com.lunaris.ansenuza.domain.model.service.BookingInvoiceAmount
-                .billableAmount(primary, group);
+        BigDecimal invoiceAmount = BookingInvoiceAmount.billableAmount(primary, group);
         if (invoiceAmount.signum() <= 0) {
             throw new IllegalStateException("No se emiten facturas fiscales para reservas bonificadas al 100%.");
         }
@@ -148,18 +148,9 @@ public class IssueInvoiceUseCase {
     }
 
     private List<Reservation> invoiceGroup(Reservation reservation) {
-        String groupCode = com.lunaris.ansenuza.domain.model.service.BookingInvoiceAmount.groupCode(reservation);
+        String groupCode = BookingInvoiceAmount.groupCode(reservation);
         List<Reservation> group = reservationRepository.findReservationGroup(groupCode);
         return (group.isEmpty() ? List.of(reservation) : group).stream()
                 .filter(com.lunaris.ansenuza.domain.model.service.ReservationUpdateCapacityService::active).toList();
     }
-
-    private Reservation primaryReservation(List<Reservation> group, Reservation fallback) {
-        return group.stream()
-                .filter(item -> item.getReservationCode() != null
-                        && item.getReservationCode().endsWith("-IDA"))
-                .findFirst()
-                .orElse(fallback);
-    }
-
 }

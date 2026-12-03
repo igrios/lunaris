@@ -17,6 +17,14 @@ public final class BookingInvoiceAmount {
                 : reservation.getReservationCode().replaceFirst("-(IDA|VUELTA)$", "");
     }
 
+    public static Reservation primaryReservation(List<Reservation> legs, Reservation fallback) {
+        String code = groupCode(fallback);
+        return legs.stream().filter(leg -> code.equals(leg.getReservationCode())).findFirst()
+                .orElseGet(() -> legs.stream()
+                        .filter(leg -> leg.getReservationCode() != null && leg.getReservationCode().endsWith("-IDA"))
+                        .findFirst().orElse(fallback));
+    }
+
     public static BigDecimal billableAmount(Reservation primary, List<Reservation> legs) {
         return primary.getBillingAmount() == null ? total(legs) : primary.getBillingAmount();
     }

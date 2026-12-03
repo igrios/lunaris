@@ -12,6 +12,7 @@ function setup(fetch) {
         firstNameInput: field(''), lastNameInput: field(''), phoneInput: field(''), cuilInput: field('12345678'),
         document: {querySelector: () => address},
         alertaDiv: {classList: {add() {}, remove() {}}}, saldoSpan: {},
+        promoMode: false, isPromoRedemption: false,
         fetch, console: {error() {}}
     };
     vm.createContext(context);

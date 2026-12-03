@@ -1,6 +1,15 @@
 package com.lunaris.ansenuza.infrastructure.web.controller;
 
 import java.time.LocalDate;
+import java.security.Principal;
+import com.lunaris.ansenuza.application.dto.ManualReturnAddition;
+import com.lunaris.ansenuza.application.usecase.UpdateReservationUseCase;
+import com.lunaris.ansenuza.domain.exception.DomainValidationException;
+import com.lunaris.ansenuza.domain.exception.ReservationNotFoundException;
+import com.lunaris.ansenuza.domain.exception.ReservationUpdateConflictException;
+import com.lunaris.ansenuza.shared.ArgentinaTime;
+import org.springframework.validation.BindingResult;
+import org.springframework.web.bind.annotation.ModelAttribute;
 import com.lunaris.ansenuza.application.usecase.BotMonitorService;
 import java.util.List;
 import java.util.UUID;
@@ -55,6 +64,7 @@ public class ReservationViewController {
     private final WaitingListConversionService waitingListConversionService;
     private final WaitingListReengagementService waitingListReengagementService;
     private final NewsBannerService newsBannerService;
+    private final UpdateReservationUseCase updateReservation;
 
     @GetMapping(value = "/new", params = "promo=true")
     public String newPromo(Model model) {
@@ -118,6 +128,27 @@ public class ReservationViewController {
             }
             model.addAttribute("sourcePhone", chatPhone);
         }
+        if (form.getReservationId() != null) {
+            var state = updateReservation.getPanelState(form.getReservationId());
+            model.addAttribute("manualEdit", state);
+            form.setRoundTrip(!state.returns().isEmpty());
+            if (state.returns().size() == 1) {
+                Reservation existingReturn = state.returns().getFirst();
+                form.setReturnDate(existingReturn.getTravelDate());
+                form.setReturnDepartureSchedule(existingReturn.getDepartureSchedule());
+            }
+            if (!state.operationalOnly() && state.returns().isEmpty()) {
+                model.addAttribute("manualReturnOperation", UUID.randomUUID().toString());
+                var outboundDate = state.primary().getTravelDate();
+                var today = ArgentinaTime.today();
+                model.addAttribute("manualReturnMinDate", outboundDate != null && outboundDate.isAfter(today)
+                        ? outboundDate : today);
+                if (!state.primary().isSpecialTrip()) {
+                    model.addAttribute("manualReturnSchedules",
+                            updateReservation.regularScheduleBlocks(state.primary().getDestination()));
+                }
+            }
+        }
         if (requestedCategory != null) {
             tripCategory = requestedCategory;
             form.setTripCategory(requestedCategory);
@@ -134,6 +165,22 @@ public class ReservationViewController {
         model.addAttribute("destinos", localidadesConTarifa);
         
         return "reservation-form";
+    }
+
+    @PostMapping("/{id}/regreso-manual")
+    public String addManualReturn(@PathVariable UUID id, @ModelAttribute ManualReturnAddition addition,
+            BindingResult binding, @RequestParam String chatPhone, Principal principal, RedirectAttributes redirect) {
+        try {
+            if (binding.hasErrors()) {
+                throw new DomainValidationException("Revisá la fecha, el horario y el importe del regreso.");
+            }
+            updateReservation.addManualReturn(id, addition, principal.getName());
+            redirect.addFlashAttribute("successMessage", "Regreso agregado. Se conservaron los datos de la ida.");
+        } catch (DomainValidationException | ReservationUpdateConflictException | ReservationNotFoundException exception) {
+            redirect.addFlashAttribute("errorMessage", exception.getMessage());
+        }
+        redirect.addAttribute("chatPhone", chatPhone);
+        return "redirect:/reservations/new";
     }
 
    /* @PostMapping("/new")

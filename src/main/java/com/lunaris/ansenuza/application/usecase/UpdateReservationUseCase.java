@@ -38,6 +38,7 @@ public class UpdateReservationUseCase {
     private final ApplicationEventPublisher events;
     private final InvoiceRepository invoices;
     private final LocalityRepository localities;
+    private final PricingAndScheduleService schedules;
 
     public record PanelState(Reservation selected, Reservation primary, List<Reservation> returns,
             int revision, boolean operationalOnly, boolean showDirectSchedule,
@@ -61,7 +62,18 @@ public class UpdateReservationUseCase {
 
     public UpdateReservationResult editFromPanel(UUID reservationId, PanelReservationEdit edit, String operator) {
         validate(edit);
-        return execute(reservationId, edit.request(), operator, edit);
+        return execute(reservationId, edit.request(), operator, edit, null);
+    }
+
+    public UpdateReservationResult addManualReturn(UUID reservationId, ManualReturnAddition addition, String operator) {
+        validate(addition);
+        return execute(reservationId, addition.request(), operator, null, addition);
+    }
+
+    public List<String> regularScheduleBlocks(String origin) {
+        return TripRouteCalculatorService.isCordoba(origin)
+                ? ScheduleService.RETURN_SCHEDULES
+                : schedules.departureSchedules().stream().map(ReturnCapacityPolicy::normalizeSchedule).toList();
     }
 
     /** Inicializa/sincroniza la revisión incluso para escritores legados que no usan este caso de uso. */
@@ -79,16 +91,17 @@ public class UpdateReservationUseCase {
     }
 
     public UpdateReservationResult execute(UUID reservationId, UpdateReservationRequest request, String triggeredBy) {
-        return execute(reservationId, request, triggeredBy, null);
+        return execute(reservationId, request, triggeredBy, null, null);
     }
 
     private UpdateReservationResult execute(UUID reservationId, UpdateReservationRequest request, String triggeredBy,
-            PanelReservationEdit edit) {
+            PanelReservationEdit edit, ManualReturnAddition addition) {
         validateRequest(request, triggeredBy);
         LockedGroup locked = lockGroup(reservationId);
         String operationKey = hash(locked.code() + "\n" + request.operationId());
-        String requestHash = hash(edit == null ? serialize(request)
-                : serialize(List.of(reservationId, edit)));
+        Object payload = addition != null ? List.of(reservationId, addition)
+                : edit != null ? List.of(reservationId, edit) : request;
+        String requestHash = hash(serialize(payload));
         var replay = operations.findById(operationKey);
         if (replay.isPresent()) {
             if (!replay.get().getRequestHash().equals(requestHash)) {
@@ -109,6 +122,9 @@ public class UpdateReservationUseCase {
         boolean restricted = edit != null && operationalOnly(before, primary, leg(before, reservationId));
         if (edit == null) {
             assertEditable(before);
+            if (addition != null && invoices.existsByReservationIdIn(before.stream().map(Reservation::getId).toList())) {
+                throw new DomainValidationException("No se puede agregar un regreso a una reserva facturada.");
+            }
             if (!ReservationUpdateCapacityService.active(primary)) {
                 throw new DomainValidationException("No se puede editar un grupo con el tramo principal cancelado.");
             }
@@ -125,6 +141,9 @@ public class UpdateReservationUseCase {
             throw new DomainValidationException("Indicá una fecha vigente para el regreso.");
         }
         Reservation added = planReturn(proposed, proposedPrimary, request.returnChange(), locked.code());
+        if (addition != null) {
+            prepareManualReturn(proposedPrimary, added, addition);
+        }
         if (!restricted) validateTopology(proposed, proposedPrimary);
         if (edit != null && !restricted && (action != ReturnAction.KEEP || scheduleChanged)) {
             validatePanelDates(proposed, proposedPrimary);
@@ -132,15 +151,19 @@ public class UpdateReservationUseCase {
         if (action != ReturnAction.KEEP) {
             synchronizeTripType(proposed, proposedPrimary);
         }
-        if (edit == null && action != ReturnAction.KEEP) {
+        if (addition != null) {
+            capacity.validateReplacement(List.of(), List.of(added), primary.getTravelDate());
+        } else if (edit == null && action != ReturnAction.KEEP) {
             capacity.validateReplacement(before, proposed, primary.getTravelDate());
         } else if (edit != null && capacityChanged(before, proposed)) {
             capacity.validateReplacement(before.stream().filter(this::occupiesCapacity).toList(),
                     proposed.stream().filter(this::occupiesCapacity).toList(),
                     primary.getTravelDate(), proposedPrimary.getTravelDate());
         }
-        var price = pricing.apply(before, proposed, proposedPrimary, request.pricing(),
-                action == ReturnAction.ADD || action == ReturnAction.REMOVE);
+        var price = addition == null
+                ? pricing.apply(before, proposed, proposedPrimary, request.pricing(),
+                        action == ReturnAction.ADD || action == ReturnAction.REMOVE)
+                : manualReturnPrice(proposed, added);
         if (edit != null && edit.paidAmount() != null) price = pricing.recordPayment(proposed, edit.paidAmount(), price);
         String oldFingerprint = fingerprint(before);
         String plannedFingerprint = fingerprint(proposed);
@@ -205,7 +228,8 @@ public class UpdateReservationUseCase {
             ReservationUpdateState created = new ReservationUpdateState();
             created.setGroupCode(code);
             Reservation root = group.stream().filter(r -> code.equals(r.getReservationCode())).findFirst()
-                    .orElseGet(() -> inferPrimary(group));
+                    .orElseGet(() -> group.stream().filter(r -> (code + "-IDA").equals(r.getReservationCode()))
+                            .findFirst().orElseGet(() -> inferPrimary(group)));
             created.setPrimaryReservationId(root.getId());
             created.setFingerprint(fingerprint(group));
             return states.save(created);
@@ -248,6 +272,7 @@ public class UpdateReservationUseCase {
                     .usedBalance(BigDecimal.ZERO).recognizedPaidAmount(BigDecimal.ZERO)
                     .paymentVerified(false).paymentStatus(PaymentStatus.PENDING).paymentReceiptUrl(null)
                     .paymentConfirmedAt(null).paymentExpiresAt(null).status("CONFIRMED")
+                    .billingAmount(null).billingPaymentPartial(false).invoiceIssued(false).invoiceUrl(null)
                     .manualNotificationAttemptAt(null).manualNotificationPending(false).manualNotificationWaitingReply(false)
                     .manualConfirmationSentAt(null).manualInvoiceDeliveredUrl(null).routeSequence(null)
                     .returnedPassengerCount(0).returnAuditSentAt(null).waitingListEntryId(null).build();
@@ -285,6 +310,40 @@ public class UpdateReservationUseCase {
         return change.action() == ReturnAction.ADD ? target : null;
     }
 
+    private void prepareManualReturn(Reservation primary, Reservation added, ManualReturnAddition addition) {
+        if (!added.getTravelDate().atTime(java.time.LocalTime.parse(added.getDepartureSchedule()))
+                .isAfter(ArgentinaTime.now())) {
+            throw new DomainValidationException("Elegí una fecha y un horario de regreso futuros.");
+        }
+        if (!added.isSpecialTrip() && !regularScheduleBlocks(added.getPickupLocality()).contains(added.getDepartureSchedule())) {
+            throw new DomainValidationException("Elegí un horario habilitado para el regreso.");
+        }
+        added.setSource(ReservationSource.MANUAL);
+        added.setAmount(addition.returnAmount());
+        added.setAmountIsGroupTotal(false);
+        added.setNotes(addition.returnNotes() == null ? null : blankToNull(addition.returnNotes()));
+        added.setPromotionId(null);
+        added.setPromotionCode(null);
+        added.setPromotionDiscountPercentage(null);
+        // La ida era el único tramo activo: el importe legado ya coincide con su importe por tramo.
+        primary.setAmountIsGroupTotal(false);
+        if (added.isSpecialTrip()) {
+            added.setCustomPrice(addition.returnAmount());
+            added.setCustomPriceIsTotal(true);
+        }
+        if (addition.returnAmount().signum() == 0) {
+            added.setPaymentVerified(true);
+            added.synchronizePaymentAndBilling();
+        }
+    }
+
+    private ReservationUpdatePricingService.Outcome manualReturnPrice(List<Reservation> group, Reservation added) {
+        var active = group.stream().filter(ReservationUpdateCapacityService::active).toList();
+        return new ReservationUpdatePricingService.Outcome(ReservationUpdatePricingService.grossTotal(active),
+                BookingInvoiceAmount.total(active), added.getAmount(), ReservationUpdatePricingService.pending(active),
+                BigDecimal.ZERO);
+    }
+
     private void validateReturn(ReturnChangeRequest change, Reservation primary) {
         if (change.mode() == null) throw new DomainValidationException("Indicá la modalidad de regreso.");
         if (change.date() != null && (LocalDate.of(2099, 12, 31).equals(change.date())
@@ -296,7 +355,8 @@ public class UpdateReservationUseCase {
                 throw new DomainValidationException("El regreso programado requiere fecha y horario HH:mm.");
             }
             if (change.date().equals(primary.getTravelDate()) && primary.getDepartureSchedule() != null
-                    && change.customTime().compareTo(ReturnCapacityPolicy.normalizeSchedule(primary.getDepartureSchedule())) < 0) {
+                    && normalizedSchedule(primary) != null
+                    && change.customTime().compareTo(normalizedSchedule(primary)) < 0) {
                 throw new DomainValidationException("El regreso no puede salir antes de la ida.");
             }
         } else if (change.customTime() != null) {

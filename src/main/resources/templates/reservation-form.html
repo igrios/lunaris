@@ -144,6 +144,7 @@
         <div id="reservationFormError" class="alert alert-danger" role="alert" tabindex="-1"
              th:classappend="${errorMessage == null} ? 'd-none'" th:text="${errorMessage}"></div>
         
+        <div class="alert alert-success" role="status" th:if="${successMessage}" th:text="${successMessage}"></div>
         <div class="mb-4 d-flex justify-content-between align-items-center">
             <a th:href="@{/agenda}" class="btn btn-outline-secondary btn-sm fw-bold">
                 <i class="bi bi-arrow-left"></i> Volver al Calendario
@@ -177,6 +178,81 @@
                     <span th:text="| · Abonado: $${#numbers.formatDecimal(redemptionPromo.paidAmount, 1, 'POINT', 2, 'COMMA')}|"></span>
                     <p class="mb-0 mt-1">Ingresá el importe total acordado del viaje. La seña se aplicará a ese importe.</p>
                 </div>
+                <section th:if="${manualEdit != null}" class="mb-4" aria-labelledby="manualReturnHeading">
+                    <p class="alert alert-info">
+                        La edición conserva el ID, el código y los tramos existentes.
+                        Podés sumar un regreso desde esta pantalla cuando la reserva admite cambios.
+                    </p>
+                    <h3 id="manualReturnHeading" class="h5">Regreso</h3>
+                    <ul th:unless="${manualEdit.returns.empty}" class="list-group">
+                        <li th:each="leg : ${manualEdit.returns}" class="list-group-item">
+                            <strong th:text="${leg.reservationCode}"></strong>
+                            <span th:text="|${leg.pickupLocality} → ${leg.destination}|"></span>
+                            <span class="d-block">
+                                <span th:text="${leg.travelDate ?: (leg.returnDate ?: 'Sin fecha fija')}"></span>
+                                <span th:if="${leg.departureSchedule}" th:text="${leg.departureSchedule}"></span>
+                                <span class="badge text-bg-secondary" th:switch="${leg.travelStatus?.name()}">
+                                    <span th:case="'OPEN_RETURN'">Vuelta abierta</span>
+                                    <span th:case="'SCHEDULED'">Programado</span>
+                                    <span th:case="'CONFIRMED'">Confirmado</span>
+                                    <span th:case="'ROUTE_SENT'">Asignado</span>
+                                    <span th:case="'IN_PROGRESS'">En curso</span>
+                                    <span th:case="'COMPLETED'">Realizado</span>
+                                    <span th:case="'REALIZED'">Realizado</span>
+                                    <span th:case="'PARTIALLY_COMPLETED'">Realizado parcialmente</span>
+                                    <span th:case="'ONBOARD'">A bordo</span>
+                                    <span th:case="'BOARDED'">A bordo</span>
+                                    <span th:case="'ONBOARDED'">A bordo</span>
+                                    <span th:case="*">Pendiente</span>
+                                </span>
+                                <span class="badge" th:classappend="${leg.paymentVerified == true ? 'text-bg-success' : 'text-bg-warning'}"
+                                      th:text="${leg.paymentVerified == true ? 'Pago validado' : 'Pago pendiente'}"></span>
+                            </span>
+                        </li>
+                    </ul>
+                    <p th:if="${manualEdit.returns.empty and manualEdit.operationalOnly}" class="text-muted">
+                        El estado actual de la reserva no permite sumar un regreso.
+                    </p>
+                    <details th:if="${manualReturnOperation != null}" class="border rounded p-3">
+                        <summary class="fw-bold text-primary">Agregar regreso</summary>
+                        <form class="row g-3 mt-1" method="post"
+                              th:action="@{/reservations/{id}/regreso-manual(id=${manualEdit.primary.id})}">
+                            <input type="hidden" name="expectedRevision" th:value="${manualEdit.revision}">
+                            <input type="hidden" name="operationId" th:value="${manualReturnOperation}">
+                            <input type="hidden" name="chatPhone" th:value="${sourcePhone}">
+                            <p class="col-12 mb-0" th:text="|${manualEdit.primary.destination} → ${manualEdit.primary.pickupLocality}|"></p>
+                            <div class="col-md-6">
+                                <label class="form-label" for="manualReturnDate">Fecha de regreso</label>
+                                <input class="form-control" id="manualReturnDate" type="date" name="returnDate"
+                                       th:min="${manualReturnMinDate}" required>
+                            </div>
+                            <div class="col-md-6">
+                                <label class="form-label" for="manualReturnTime">Horario de regreso</label>
+                                <input th:if="${manualEdit.primary.specialTrip}" class="form-control" id="manualReturnTime"
+                                       type="time" name="returnTime" required>
+                                <select th:unless="${manualEdit.primary.specialTrip}" class="form-select" id="manualReturnTime"
+                                        name="returnTime" required>
+                                    <option value="">Elegí un turno</option>
+                                    <option th:each="block : ${manualReturnSchedules}" th:value="${block}" th:text="${block}"></option>
+                                </select>
+                            </div>
+                            <div class="col-md-6">
+                                <label class="form-label" for="manualReturnAmount">Monto del regreso ($)</label>
+                                <input class="form-control" id="manualReturnAmount" type="number" name="returnAmount"
+                                       min="0" max="99999999.99" step="0.01" aria-describedby="manualReturnAmountHelp" required>
+                                <div id="manualReturnAmountHelp" class="form-text">Ingresá 0 si el regreso ya está incluido.</div>
+                            </div>
+                            <div class="col-md-6">
+                                <label class="form-label" for="manualReturnNotes">Observaciones del regreso</label>
+                                <textarea class="form-control" id="manualReturnNotes" name="returnNotes" maxlength="500" rows="2"></textarea>
+                            </div>
+                            <div class="col-12">
+                                <button type="submit" class="btn btn-primary">Guardar regreso</button>
+                            </div>
+                        </form>
+                    </details>
+                </section>
+
                 <form id="manualTripForm"
                       th:action="${redemptionPromo != null} ? @{/reservations/promos/{number}/redeem(number=${redemptionPromo.number})} : (${initialPromo == true} ? @{/reservations/promos} : @{/admin/bot/monitor/cargar-reserva-web})"
                       method="post" th:data-promo-redemption="${redemptionPromo != null}"
@@ -224,7 +300,6 @@
                         <p class="small mt-2 mb-0">No se emitirá factura fiscal hasta que se registre el cobro del viaje.</p>
                     </div>
 
-                    <div class="alert alert-info" th:if="${reservation?.reservationId != null}">Editando reserva existente: se conservarán su ID, código y tramos.</div>
                     <fieldset id="reservationPayment" class="mb-3"
                               th:hidden="${initialPromo == true or redemptionPromo != null}"
                               th:disabled="${initialPromo == true or redemptionPromo != null}">
@@ -347,7 +422,8 @@
                     <div class="row g-3 mb-4">
                         <div class="col-md-6">
                             <div class="form-check form-switch p-3 bg-light rounded-3 border border-dashed h-100">
-                                <input class="form-check-input ms-1 me-2" type="checkbox" name="roundTrip" th:checked="${reservation?.roundTrip}" id="isRoundTripCheck" value="true">
+                                <input class="form-check-input ms-1 me-2" type="checkbox" name="roundTrip" th:checked="${reservation?.roundTrip}" th:disabled="${manualEdit != null}" id="isRoundTripCheck" value="true">
+                                <input th:if="${manualEdit != null and reservation.roundTrip}" type="hidden" name="roundTrip" value="true">
                                 <label class="form-check-label fw-bold text-primary" for="isRoundTripCheck">
                                     <i class="bi bi-arrow-left-right"></i> ¿Es Ida y Vuelta?
                                 </label>

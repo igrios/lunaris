@@ -82,10 +82,10 @@ public class InvoicePersistenceService {
             throw new DomainValidationException("Ingresá un monto positivo con hasta 12 enteros y 2 decimales.");
         }
         var group = lockBillingGroup(reservationId);
-        var primary = group.stream().filter(ReservationUpdateCapacityService::active)
-                .filter(r -> r.getReservationCode() != null && r.getReservationCode().endsWith("-IDA"))
-                .findFirst().orElseGet(() -> group.stream().filter(r -> reservationId.equals(r.getId()))
-                        .findFirst().orElseThrow(() -> new AgendaTripNotFoundException(reservationId)));
+        var selected = group.stream().filter(r -> reservationId.equals(r.getId())).findFirst()
+                .orElseThrow(() -> new AgendaTripNotFoundException(reservationId));
+        var active = group.stream().filter(ReservationUpdateCapacityService::active).toList();
+        var primary = BookingInvoiceAmount.primaryReservation(active, selected);
         if (!ReservationUpdateCapacityService.active(primary)) {
             throw new DomainValidationException("No se puede editar el monto de una reserva cancelada.");
         }
@@ -93,8 +93,7 @@ public class InvoicePersistenceService {
                 || invoiceRepository.existsByReservationIdIn(group.stream().map(Reservation::getId).toList())) {
             throw new DomainValidationException("La reserva ya tiene una factura registrada.");
         }
-        if (BookingInvoiceAmount.total(group.stream().filter(ReservationUpdateCapacityService::active).toList())
-                .signum() <= 0) {
+        if (BookingInvoiceAmount.total(active).signum() <= 0) {
             throw new DomainValidationException("No se emiten facturas fiscales para reservas bonificadas al 100%.");
         }
         primary.setBillingAmount(amount);
@@ -110,6 +109,12 @@ public class InvoicePersistenceService {
         if (group.isEmpty()) {
             group = List.of(reservations.findByIdForUpdate(reservationId)
                     .orElseThrow(() -> new AgendaTripNotFoundException(reservationId)));
+        }
+        // Si el SELECT esperó a la ida, su snapshot puede haber omitido un regreso recién agregado.
+        String currentCode = reservations.findBillingGroupCodeById(reservationId).orElse(null);
+        if (currentCode != null) {
+            var currentGroup = reservations.findReservationGroupForUpdate(currentCode);
+            if (!currentGroup.isEmpty()) group = currentGroup;
         }
         // OpenEntityManagerInView puede haber cargado las reservas antes del bloqueo.
         // Refrescar con las filas ya bloqueadas evita facturar un estado de pago anterior.

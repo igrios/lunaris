@@ -15,7 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional(readOnly = true)
 public class ScheduleService {
 
-    private static final List<String> RETURN_SCHEDULES = List.of("14:00", "17:30");
+    static final List<String> RETURN_SCHEDULES = List.of("14:00", "17:30");
 
     private final PricingAndScheduleService pricingAndScheduleService;
     private final LocalityService localityService;

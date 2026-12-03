@@ -119,6 +119,114 @@ class UpdateReservationUseCaseTest {
     }
 
     @Test
+    void manualReturnPreservesOutboundPaymentAndOnlyAddsTheNewAmount() {
+        Reservation root = root(2, "140.45", true);
+        root.setBookingGroupCode(null);
+        root.setNotes("Equipaje de ida");
+        root.setPickupAddress("Domicilio de ida");
+        root.setExtraAmount(new BigDecimal("3.25"));
+        root.setDiscountAmount(new BigDecimal("8.00"));
+        root.setUsedBalance(new BigDecimal("5.00"));
+        root.setAmountIsGroupTotal(true);
+        reservations.saveAndFlush(root);
+
+        var initial = update.getState(root.getId());
+        var addition = new ManualReturnAddition(initial.revision(), UUID.randomUUID().toString(),
+                date.plusDays(1), "14:00", new BigDecimal("60.25"), "Recoger en terminal");
+        var result = update.addManualReturn(root.getId(), addition, "operador");
+        assertThat(update.addManualReturn(root.getId(), addition, "operador")).isEqualTo(result);
+        assertThat(audit.count()).isEqualTo(1);
+        em.clear();
+
+        var outbound = reservations.findById(root.getId()).orElseThrow();
+        var returning = reservations.findById(returnId(root, result)).orElseThrow();
+        assertThat(outbound.getReservationCode()).isEqualTo(root.getReservationCode());
+        assertThat(outbound.getTravelDate()).isEqualTo(date);
+        assertThat(outbound.getDepartureSchedule()).isEqualTo("08:00 AM");
+        assertThat(outbound.getNotes()).isEqualTo("Equipaje de ida");
+        assertThat(outbound.getPickupAddress()).isEqualTo("Domicilio de ida");
+        assertThat(outbound.getAmount()).isEqualByComparingTo("140.45");
+        assertThat(outbound.getExtraAmount()).isEqualByComparingTo("3.25");
+        assertThat(outbound.getDiscountAmount()).isEqualByComparingTo("8");
+        assertThat(outbound.getUsedBalance()).isEqualByComparingTo("5");
+        assertThat(outbound.getPaymentConfirmedAt()).isEqualTo(root.getPaymentConfirmedAt());
+        assertThat(outbound.getTripType()).isEqualTo(TripType.ROUND_TRIP);
+        assertThat(outbound.getBookingGroupCode()).isEqualTo(root.getReservationCode());
+        assertThat(returning.getBookingGroupCode()).isEqualTo(outbound.getBookingGroupCode());
+        assertThat(returning.getPassenger().getId()).isEqualTo(outbound.getPassenger().getId());
+        assertThat(returning.getReservationCode()).endsWith("-VUELTA");
+        assertThat(returning.getPickupLocality()).isEqualTo(outbound.getDestination());
+        assertThat(returning.getDestination()).isEqualTo(outbound.getPickupLocality());
+        assertThat(returning.getNotes()).isEqualTo("Recoger en terminal");
+        assertThat(returning.getAmount()).isEqualByComparingTo("60.25");
+        assertThat(returning.getPaymentStatus()).isEqualTo(PaymentStatus.PENDING);
+        assertThat(returning.isPaymentValidatedForBilling()).isFalse();
+        assertThat(result.invoiceTotal()).isEqualByComparingTo("203.95");
+        assertThat(result.pendingAmount()).isEqualByComparingTo("60.25");
+        assertThat(update.getPanelState(root.getId()).returns()).extracting(Reservation::getId)
+                .containsExactly(returning.getId());
+
+        assertThatThrownBy(() -> update.addManualReturn(root.getId(),
+                new ManualReturnAddition(result.revision(), UUID.randomUUID().toString(),
+                        addition.returnDate(), addition.returnTime(), addition.returnAmount(), null), "operador"))
+                .isInstanceOf(DomainValidationException.class).hasMessageContaining("ya tiene un regreso");
+        assertThat(reservations.count()).isEqualTo(2);
+    }
+
+    @Test
+    void manualReturnValidatesCapacityBeforeWritingEitherLeg() {
+        var root = root(2, "140", true);
+        var occupied = root(1, "70", true);
+        occupied.setPickupLocality("Córdoba");
+        occupied.setDestination("Morteros");
+        occupied.setRouteDirection("VUELTA");
+        occupied.setTravelDate(date.plusDays(1));
+        occupied.setDepartureSchedule("14:00");
+        occupied.setPassengerCount(ReturnCapacityPolicy.CAPACITY - 1);
+        reservations.saveAndFlush(occupied);
+        assertThatThrownBy(() -> update.addManualReturn(root.getId(),
+                new ManualReturnAddition(0, UUID.randomUUID().toString(), date.plusDays(1),
+                        "14:00", BigDecimal.TEN, null), "operador"))
+                .isInstanceOf(SeatCapacityExceededException.class);
+        assertThat(reservations.count()).isEqualTo(2);
+        assertThat(reservations.findById(root.getId()).orElseThrow().getTripType()).isEqualTo(TripType.ONE_WAY);
+    }
+
+    @Test
+    void manualSpecialReturnAcceptsCustomTimeAndAnIncludedFare() {
+        var root = root(1, "83", true);
+        root.setTripCategory(TripCategory.SPECIAL);
+        root.setPickupLocality("Suardi");
+        root.setOriginCustom("Suardi");
+        root.setDestination("Alta Gracia");
+        root.setDestinationCustom("Alta Gracia");
+        root.setCustomPrice(new BigDecimal("83"));
+        root.setCustomPriceIsTotal(true);
+        reservations.saveAndFlush(root);
+        var added = update.addManualReturn(root.getId(), new ManualReturnAddition(0, UUID.randomUUID().toString(),
+                date.plusDays(1), "18:45", BigDecimal.ZERO, null), "operador");
+        var returning = reservations.findById(returnId(root, added)).orElseThrow();
+        assertThat(returning.getTripCategory()).isEqualTo(TripCategory.SPECIAL);
+        assertThat(returning.getOriginCustom()).isEqualTo("Alta Gracia");
+        assertThat(returning.getDestinationCustom()).isEqualTo("Suardi");
+        assertThat(returning.getDepartureSchedule()).isEqualTo("18:45");
+        assertThat(returning.isPaymentValidatedForBilling()).isTrue();
+        assertThat(added.invoiceTotal()).isEqualByComparingTo("83");
+    }
+
+    @Test
+    void manualReturnRejectsAnExistingInvoiceEvenWithoutTheReservationFlag() {
+        var root = root(1, "70", true);
+        invoices.saveAndFlush(Invoice.builder().reservationId(root.getId()).invoiceNumber("F-MANUAL")
+                .amount(new BigDecimal("70")).sentViaWhatsapp(false).build());
+        assertThatThrownBy(() -> update.addManualReturn(root.getId(),
+                new ManualReturnAddition(0, UUID.randomUUID().toString(), date.plusDays(1), "14:00",
+                        BigDecimal.TEN, null), "operador"))
+                .isInstanceOf(DomainValidationException.class).hasMessageContaining("facturada");
+        assertThat(reservations.count()).isEqualTo(1);
+    }
+
+    @Test
     void scheduledFlexibleOpenTransitionsKeepEstimateSeparateAndAcceptReturnId() {
         Reservation root = root(1, "70", false);
         var created = update.execute(root.getId(), request(0,

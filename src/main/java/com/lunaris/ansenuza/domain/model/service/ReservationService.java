@@ -115,7 +115,7 @@ public class ReservationService {
         Reservation primary = group.stream().filter(r -> input.getId().equals(r.getId())).findFirst()
                 .orElseThrow(() -> new DomainValidationException("La reserva no pertenece al grupo."));
         if (group.size() != (Boolean.TRUE.equals(input.getRoundTrip()) ? 2 : 1)) {
-            throw new DomainValidationException("La edición conserva los tramos existentes. Gestioná el alta o cancelación del regreso por separado.");
+            throw new DomainValidationException("Para sumar un regreso usá «Agregar regreso» en la edición manual. Los tramos existentes se conservan.");
         }
         for (Reservation leg : group) {
             if (leg.getManualNotificationAttemptAt() != null && leg.getManualNotificationAttemptAt()
@@ -528,7 +528,8 @@ public class ReservationService {
     public Reservation verifyPayment(UUID id) {
         Reservation initial = reservationRepository.findById(id)
                 .orElseThrow(() -> new IllegalArgumentException("Reserva no encontrada: " + id));
-        String groupCode = paymentGroupCode(initial.getReservationCode());
+        String groupCode = initial.getBookingGroupCode() != null && !initial.getBookingGroupCode().isBlank()
+                ? initial.getBookingGroupCode() : paymentGroupCode(initial.getReservationCode());
         List<Reservation> group = groupCode == null
                 ? List.of(reservationRepository.findByIdForUpdate(id)
                         .orElseThrow(() -> new IllegalArgumentException("Reserva no encontrada: " + id)))

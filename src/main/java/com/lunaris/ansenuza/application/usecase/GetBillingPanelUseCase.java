@@ -103,11 +103,7 @@ public class GetBillingPanelUseCase {
     }
 
     private PendingInvoiceRow toRow(List<Reservation> legs) {
-        Reservation primary = legs.stream()
-                .filter(item -> item.getReservationCode() != null
-                        && item.getReservationCode().endsWith("-IDA"))
-                .findFirst()
-                .orElse(legs.getFirst());
+        Reservation primary = BookingInvoiceAmount.primaryReservation(legs, legs.getFirst());
         Passenger passenger = legs.stream()
                 .map(Reservation::getPassenger)
                 .filter(java.util.Objects::nonNull)

@@ -22,6 +22,12 @@ class BookingInvoiceAmountTest {
         assertThatThrownBy(() -> BookingInvoiceAmount.total(List.of(leg("89000", true), leg("44500", false))))
                 .isInstanceOf(DomainValidationException.class);
     }
+    @Test void keepsTheOriginalOneWayCodeAsBillingPrimaryWhenTheReturnIsReadFirst() {
+        var outbound = Reservation.builder().reservationCode("GRUPO").bookingGroupCode("GRUPO").build();
+        var returning = Reservation.builder().reservationCode("OTRO-VUELTA").bookingGroupCode("GRUPO").build();
+        assertThat(BookingInvoiceAmount.primaryReservation(List.of(returning, outbound), returning)).isSameAs(outbound);
+    }
+
     private Reservation leg(String amount, boolean groupTotal) {
         return Reservation.builder().amount(new BigDecimal(amount)).amountIsGroupTotal(groupTotal).build();
     }

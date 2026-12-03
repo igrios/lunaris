@@ -1,6 +1,13 @@
 package com.lunaris.ansenuza.infrastructure.web.controller;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
@@ -8,7 +15,17 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.List;
+import com.lunaris.ansenuza.application.dto.ManualReturnAddition;
+import com.lunaris.ansenuza.application.usecase.AssistedReservationDraftService;
+import com.lunaris.ansenuza.application.usecase.UpdateReservationUseCase;
+import com.lunaris.ansenuza.infrastructure.web.dto.reservation.CreateReservationForm;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.thymeleaf.spring6.SpringTemplateEngine;
+import org.thymeleaf.spring6.view.ThymeleafViewResolver;
+import org.thymeleaf.templateresolver.ClassLoaderTemplateResolver;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -62,7 +79,8 @@ class ReservationViewControllerTest {
                 mock(PricingAndScheduleService.class), mock(DriverRepository.class), mock(WhatsAppService.class),
                 mock(WaitingListService.class), mock(WaitingListConversionService.class),
                 mock(WaitingListReengagementService.class),
-                mock(com.lunaris.ansenuza.application.usecase.NewsBannerService.class));
+                mock(com.lunaris.ansenuza.application.usecase.NewsBannerService.class),
+                mock(com.lunaris.ansenuza.application.usecase.UpdateReservationUseCase.class));
         var model = new org.springframework.ui.ExtendedModelMap();
         assertEquals("reservation-form", controller.newReservation(
                 null, 42L, null, null, model));
@@ -98,13 +116,71 @@ class ReservationViewControllerTest {
         verify(localities).findAllWithActiveFare();
     }
 
+    @Test
+    void manualEditRendersAdditionThenShowsExistingReturnAndPostsOnlyItsFields() throws Exception {
+        var drafts = mock(AssistedReservationDraftService.class);
+        var update = mock(UpdateReservationUseCase.class);
+        var id = UUID.randomUUID();
+        String phone = "5493511234567";
+        var date = LocalDate.of(2030, 1, 2);
+        var root = Reservation.builder().id(id).travelDate(date).pickupLocality("Morteros")
+                .destination("Córdoba").build();
+        var form = new CreateReservationForm();
+        form.setReservationId(id);
+        form.setTravelDate(date);
+        form.setPhone(phone);
+        when(drafts.prefill(phone)).thenReturn(new AssistedReservationDraftService.Prefill(form, null, null));
+        when(update.getPanelState(id)).thenReturn(new UpdateReservationUseCase.PanelState(root, root, List.of(),
+                7, false, true, BigDecimal.TEN, BigDecimal.ZERO, List.of()));
+        when(update.regularScheduleBlocks("Córdoba")).thenReturn(List.of("14:00", "17:30"));
+
+        var templates = new ClassLoaderTemplateResolver();
+        templates.setPrefix("templates/");
+        templates.setSuffix(".html");
+        templates.setTemplateMode("HTML");
+        var engine = new SpringTemplateEngine();
+        engine.setTemplateResolver(templates);
+        var resolver = new ThymeleafViewResolver();
+        resolver.setTemplateEngine(engine);
+        var mvc = MockMvcBuilders.standaloneSetup(formController(mock(LocalityRepository.class), drafts, update))
+                .setViewResolvers(resolver).build();
+        String action = "/reservations/" + id + "/regreso-manual";
+        mvc.perform(get("/reservations/new").param("chatPhone", phone))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("Agregar regreso")))
+                .andExpect(content().string(containsString(action)))
+                .andExpect(content().string(containsString("value=\"14:00\"")));
+        mvc.perform(post(action).principal(() -> "operador").param("chatPhone", phone)
+                        .param("operationId", "manual-return").param("expectedRevision", "7")
+                        .param("returnDate", "2030-01-03").param("returnTime", "14:00")
+                        .param("returnAmount", "60.25").param("returnNotes", "Terminal"))
+                .andExpect(redirectedUrl("/reservations/new?chatPhone=" + phone));
+        verify(update).addManualReturn(id, new ManualReturnAddition(7, "manual-return", date.plusDays(1),
+                "14:00", new BigDecimal("60.25"), "Terminal"), "operador");
+
+        var returning = Reservation.builder().reservationCode("PRUEBA-VUELTA").travelDate(date.plusDays(1))
+                .departureSchedule("14:00").pickupLocality("Córdoba").destination("Morteros").build();
+        when(update.getPanelState(id)).thenReturn(new UpdateReservationUseCase.PanelState(root, root, List.of(returning),
+                8, false, true, BigDecimal.TEN, BigDecimal.ZERO, List.of()));
+        mvc.perform(get("/reservations/new").param("chatPhone", phone))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("PRUEBA-VUELTA")))
+                .andExpect(content().string(not(containsString(action))));
+    }
+
     private ReservationViewController formController(LocalityRepository localities) {
-        return new ReservationViewController(mock(com.lunaris.ansenuza.application.usecase.BotMonitorService.class), mock(com.lunaris.ansenuza.application.usecase.AssistedReservationDraftService.class), mock(PassengerRepository.class), localities,
+        return formController(localities, mock(AssistedReservationDraftService.class), mock(UpdateReservationUseCase.class));
+    }
+
+    private ReservationViewController formController(LocalityRepository localities,
+            AssistedReservationDraftService drafts, UpdateReservationUseCase update) {
+        return new ReservationViewController(mock(com.lunaris.ansenuza.application.usecase.BotMonitorService.class), drafts, mock(PassengerRepository.class), localities,
                 mock(ReservationService.class), mock(ReservationRepository.class),
                 mock(PricingAndScheduleService.class), mock(DriverRepository.class), mock(WhatsAppService.class),
                 mock(WaitingListService.class), mock(WaitingListConversionService.class),
                 mock(WaitingListReengagementService.class),
-                mock(com.lunaris.ansenuza.application.usecase.NewsBannerService.class));
+                mock(com.lunaris.ansenuza.application.usecase.NewsBannerService.class),
+                update);
     }
 
     @Test
@@ -124,7 +200,8 @@ class ReservationViewControllerTest {
                 mock(WaitingListService.class),
                 mock(WaitingListConversionService.class),
                 mock(WaitingListReengagementService.class),
-                mock(com.lunaris.ansenuza.application.usecase.NewsBannerService.class));
+                mock(com.lunaris.ansenuza.application.usecase.NewsBannerService.class),
+                mock(com.lunaris.ansenuza.application.usecase.UpdateReservationUseCase.class));
         UUID reservationId = UUID.randomUUID();
         UUID driverId = UUID.randomUUID();
         LocalDate confirmedDate = LocalDate.of(2026, 8, 5);
