@@ -8,6 +8,7 @@ public record IssuedInvoiceRow(
         UUID id,
         String invoiceNumber,
         String passengerName,
+        String reservationCode,
         String passengerCuil,
         BigDecimal amount,
         String pdfUrl,

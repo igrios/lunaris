@@ -11,6 +11,8 @@ import com.lunaris.ansenuza.domain.model.Reservation;
 import com.lunaris.ansenuza.domain.model.Passenger;
 import com.lunaris.ansenuza.domain.model.Invoice;
 import com.lunaris.ansenuza.domain.model.service.CuilCalculator;
+import com.lunaris.ansenuza.domain.model.service.BookingInvoiceAmount;
+import com.lunaris.ansenuza.domain.model.service.ReservationUpdateCapacityService;
 import com.lunaris.ansenuza.domain.repository.InvoiceRepository;
 import com.lunaris.ansenuza.domain.repository.ReservationRepository;
 import com.lunaris.ansenuza.infrastructure.web.dto.billing.BillingPanelView;
@@ -65,6 +67,7 @@ public class GetBillingPanelUseCase {
                 invoice.getId(),
                 invoice.getInvoiceNumber(),
                 invoice.getPassengerName(),
+                reservation == null ? null : baseCode(reservation),
                 invoice.getPassengerCuil(),
                 invoice.getAmount(),
                 invoice.getPdfUrl(),
@@ -92,8 +95,10 @@ public class GetBillingPanelUseCase {
         });
         return groups.values().stream()
                 .filter(legs -> legs.stream().noneMatch(Reservation::isInvoiceIssued))
-                .filter(legs -> combinedAmount(legs).signum() > 0)
+                .map(legs -> legs.stream().filter(ReservationUpdateCapacityService::active).toList())
+                .filter(legs -> !legs.isEmpty())
                 .map(this::toRow)
+                .filter(row -> row.amount().signum() > 0)
                 .toList();
     }
 
@@ -124,19 +129,16 @@ public class GetBillingPanelUseCase {
                 passenger == null ? null : passenger.getPhone(),
                 rawDoc,
                 CuilCalculator.suggestCuil(rawDoc),
-                combinedAmount(legs),
+                BookingInvoiceAmount.billableAmount(primary, legs),
                 primary.getTravelDate(),
                 route,
-                legs.stream().allMatch(Reservation::isPaymentValidatedForBilling)
+                legs.stream().allMatch(Reservation::isPaymentValidatedForBilling),
+                primary.isBillingPaymentPartial()
         );
     }
 
     private String baseCode(Reservation reservation) {
         return com.lunaris.ansenuza.domain.model.service.BookingInvoiceAmount.groupCode(reservation);
-    }
-
-    private BigDecimal combinedAmount(List<Reservation> reservations) {
-        return com.lunaris.ansenuza.domain.model.service.BookingInvoiceAmount.total(reservations);
     }
 
     private String fullName(Passenger passenger) {

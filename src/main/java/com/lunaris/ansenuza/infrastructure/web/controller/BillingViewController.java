@@ -1,6 +1,12 @@
 package com.lunaris.ansenuza.infrastructure.web.controller;
 
+import java.math.BigDecimal;
+import java.time.YearMonth;
 import java.util.UUID;
+import com.lunaris.ansenuza.application.usecase.InvoicePersistenceService;
+import com.lunaris.ansenuza.domain.exception.DomainValidationException;
+import com.lunaris.ansenuza.domain.exception.AgendaTripNotFoundException;
+import com.lunaris.ansenuza.shared.ArgentinaTime;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -32,10 +38,41 @@ public class BillingViewController {
     private final GetBillingPanelUseCase getBillingPanelUseCase;
     private final IssueInvoiceUseCase issueInvoiceUseCase;
 
+    private final InvoicePersistenceService invoicePersistenceService;
+
     @GetMapping
-    public String panel(Model model) {
+    public String panel(@RequestParam(required = false) String periodo, Model model) {
+        String currentMonth = YearMonth.from(ArgentinaTime.today()).toString();
+        model.addAttribute("currentMonth", currentMonth);
+        model.addAttribute("period", validPeriod(periodo) ? periodo : currentMonth);
         model.addAttribute("panel", getBillingPanelUseCase.execute());
         return "facturacion";
+    }
+
+    @PostMapping("/reservas/{reservationId}/monto")
+    public String updateAmount(@PathVariable UUID reservationId,
+            @RequestParam BigDecimal monto,
+            @RequestParam(defaultValue = "false") boolean parcial,
+            @RequestParam(required = false) String periodo,
+            RedirectAttributes redirectAttributes) {
+        try {
+            invoicePersistenceService.updateBillingAmount(reservationId, monto, parcial);
+            redirectAttributes.addFlashAttribute("ok", "Monto y estado del saldo guardados.");
+        } catch (DomainValidationException | AgendaTripNotFoundException e) {
+            redirectAttributes.addFlashAttribute("error", e.getMessage());
+        }
+        return redirectToPanel(periodo, redirectAttributes);
+    }
+
+    private boolean validPeriod(String period) {
+        return period != null && (period.equals("todos") || period.matches("[0-9]{4}-(0[1-9]|1[0-2])"));
+    }
+
+    private String redirectToPanel(String period, RedirectAttributes attributes) {
+        if (validPeriod(period)) {
+            attributes.addAttribute("periodo", period);
+        }
+        return "redirect:/facturacion";
     }
 
     /** Sirve la factura como PDF inline, independientemente del backend de almacenamiento. */
@@ -54,11 +91,12 @@ public class BillingViewController {
     @PostMapping("/emitir/{reservationId}")
     public String emitir(@PathVariable UUID reservationId,
             @RequestParam("pdf") MultipartFile pdf,
+            @RequestParam(required = false) String periodo,
             RedirectAttributes redirectAttributes) {
         try {
             if (pdf == null || pdf.isEmpty()) {
                 redirectAttributes.addFlashAttribute("error", "Tenés que adjuntar el PDF de la factura.");
-                return "redirect:/facturacion";
+                return redirectToPanel(periodo, redirectAttributes);
             }
             Invoice invoice = issueInvoiceUseCase.issue(reservationId, pdf.getBytes());
             if (Boolean.TRUE.equals(invoice.getSentViaWhatsapp())) {
@@ -73,12 +111,13 @@ public class BillingViewController {
             log.error("Error al emitir la factura para la reserva {}", reservationId, e);
             redirectAttributes.addFlashAttribute("error", "No se pudo emitir la factura: " + e.getMessage());
         }
-        return "redirect:/facturacion";
+        return redirectToPanel(periodo, redirectAttributes);
     }
 
     /** Reenvía por WhatsApp una factura ya emitida. */
     @PostMapping("/reenviar/{invoiceId}")
-    public String reenviar(@PathVariable UUID invoiceId, RedirectAttributes redirectAttributes) {
+    public String reenviar(@PathVariable UUID invoiceId,
+            @RequestParam(required = false) String periodo, RedirectAttributes redirectAttributes) {
         try {
             Invoice invoice = issueInvoiceUseCase.resend(invoiceId);
             if (Boolean.TRUE.equals(invoice.getSentViaWhatsapp())) {
@@ -92,6 +131,6 @@ public class BillingViewController {
             log.error("Error al reenviar la factura {}", invoiceId, e);
             redirectAttributes.addFlashAttribute("error", "No se pudo reenviar la factura: " + e.getMessage());
         }
-        return "redirect:/facturacion";
+        return redirectToPanel(periodo, redirectAttributes);
     }
 }

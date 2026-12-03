@@ -15,5 +15,6 @@ public record PendingInvoiceRow(
         BigDecimal amount,
         LocalDate travelDate,
         String route,
-        boolean paymentVerified
+        boolean paymentVerified,
+        boolean paymentPartial
 ) {}

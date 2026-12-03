@@ -7,6 +7,7 @@ import static org.mockito.Mockito.when;
 
 import com.lunaris.ansenuza.application.usecase.GetBillingPanelUseCase;
 import com.lunaris.ansenuza.application.usecase.IssueInvoiceUseCase;
+import com.lunaris.ansenuza.application.usecase.InvoicePersistenceService;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
@@ -22,7 +23,7 @@ class BillingInvoiceDownloadControllerTest {
         when(invoices.download(invoiceId)).thenReturn(
                 new IssueInvoiceUseCase.InvoiceDocument("F-2026-00001", pdf));
         BillingViewController controller = new BillingViewController(
-                mock(GetBillingPanelUseCase.class), invoices);
+                mock(GetBillingPanelUseCase.class), invoices, mock(InvoicePersistenceService.class));
 
         var response = controller.downloadPdf(invoiceId);
 

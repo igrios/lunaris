@@ -57,12 +57,17 @@ public class IssueInvoiceUseCase {
         if (group.stream().anyMatch(item -> !item.isPaymentValidatedForBilling())) {
             throw new IllegalStateException("La factura solo puede emitirse después de confirmar el pago.");
         }
-        BigDecimal invoiceAmount = com.lunaris.ansenuza.domain.model.service.BookingInvoiceAmount.total(group);
+        Reservation primary = primaryReservation(group, reservation);
+        if (primary.isBillingPaymentPartial()) {
+            throw new com.lunaris.ansenuza.domain.exception.DomainValidationException(
+                    "La reserva tiene saldo pendiente. Marcá el pago como completo antes de emitir.");
+        }
+        BigDecimal invoiceAmount = com.lunaris.ansenuza.domain.model.service.BookingInvoiceAmount
+                .billableAmount(primary, group);
         if (invoiceAmount.signum() <= 0) {
             throw new IllegalStateException("No se emiten facturas fiscales para reservas bonificadas al 100%.");
         }
 
-        Reservation primary = primaryReservation(group, reservation);
         String invoiceNumber = invoicePersistenceService.findInvoiceNumber(primary.getId())
                 .orElseGet(this::nextInvoiceNumber);
 

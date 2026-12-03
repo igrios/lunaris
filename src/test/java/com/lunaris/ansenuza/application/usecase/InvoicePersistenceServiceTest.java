@@ -1,6 +1,9 @@
 package com.lunaris.ansenuza.application.usecase;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.lunaris.ansenuza.domain.exception.DomainValidationException;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -58,6 +61,39 @@ class InvoicePersistenceServiceTest {
         assertThat(updated.getInvoiceNumber()).isEqualTo("F-2026-00001");
         assertThat(updated.getPdfUrl()).isEqualTo("/invoice/new.pdf");
         assertThat(invoices.count()).isEqualTo(1);
+    }
+
+    @Test
+    void usesEditedBillingAmountOnlyWhenBalanceIsComplete() {
+        Passenger passenger = passengers.saveAndFlush(Passenger.builder()
+                .firstName("Eva").lastName("Díaz").phone("543511112223").build());
+        Reservation reservation = reservations.saveAndFlush(Reservation.builder()
+                .passenger(passenger).travelDate(LocalDate.of(2026, 12, 15))
+                .pickupLocality("Morteros").destination("Córdoba")
+                .amount(new BigDecimal("10000.00"))
+                .paymentVerified(true).status("CONFIRMED").build());
+        var adjusted = new BigDecimal("12500.50");
+        var upload = new InvoicePersistenceService.InvoiceData(
+                reservation.getId(), "F-2026-00002", "Eva Díaz", "27123456789", adjusted, "/invoice/new.pdf");
+
+        service.updateBillingAmount(reservation.getId(), adjusted, true);
+        entityManager.flush();
+        entityManager.clear();
+        var saved = reservations.findById(reservation.getId()).orElseThrow();
+        assertThat(saved.isBillingPaymentPartial()).isTrue();
+        assertThat(saved.getAmount()).isEqualByComparingTo("10000.00");
+        assertThat(saved.getBillingAmount()).isEqualByComparingTo(adjusted);
+        assertThatThrownBy(() -> service.persistUploadedInvoice(upload))
+                .isInstanceOf(DomainValidationException.class)
+                .hasMessageContaining("saldo pendiente");
+
+        service.updateBillingAmount(reservation.getId(), adjusted, false);
+        entityManager.flush();
+        Invoice issued = service.persistUploadedInvoice(upload);
+        assertThat(issued.getAmount()).isEqualByComparingTo(adjusted);
+        assertThatThrownBy(() -> service.updateBillingAmount(reservation.getId(), adjusted, false))
+                .isInstanceOf(DomainValidationException.class)
+                .hasMessageContaining("factura registrada");
     }
 
     private InvoicePersistenceService.InvoiceData data(

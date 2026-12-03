@@ -138,6 +138,12 @@ public class Reservation {
     @Column(name = "invoice_issued", nullable = false)
     private boolean invoiceIssued;
 
+    @Column(name = "billing_amount", precision = 14, scale = 2)
+    private BigDecimal billingAmount;
+
+    @Column(name = "billing_payment_partial", nullable = false)
+    private boolean billingPaymentPartial;
+
     @Column(name = "return_date")
     private LocalDate returnDate;
 

@@ -7,6 +7,9 @@ import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import com.lunaris.ansenuza.domain.model.Invoice;
+import com.lunaris.ansenuza.domain.model.Reservation;
+import com.lunaris.ansenuza.domain.model.service.BookingInvoiceAmount;
+import com.lunaris.ansenuza.domain.model.service.ReservationUpdateCapacityService;
 import com.lunaris.ansenuza.domain.exception.AgendaTripNotFoundException;
 import com.lunaris.ansenuza.domain.exception.DomainValidationException;
 import com.lunaris.ansenuza.domain.repository.InvoiceRepository;
@@ -31,29 +34,23 @@ public class InvoicePersistenceService {
 
     @Transactional
     public Invoice persistUploadedInvoice(InvoiceData data) {
-        String groupCode = reservations.findBillingGroupCodeById(data.reservationId()).orElse(null);
-        var group = groupCode == null
-                ? List.of(reservations.findByIdForUpdate(data.reservationId())
-                        .orElseThrow(() -> new AgendaTripNotFoundException(data.reservationId())))
-                : reservations.findReservationGroupForUpdate(groupCode);
-        if (group.isEmpty()) {
-            group = List.of(reservations.findByIdForUpdate(data.reservationId())
-                    .orElseThrow(() -> new AgendaTripNotFoundException(data.reservationId())));
-        }
-        // OpenEntityManagerInView puede haber cargado las reservas antes del bloqueo.
-        // Refrescar con las filas ya bloqueadas evita facturar un estado de pago anterior.
-        group.forEach(entityManager::refresh);
+        var group = lockBillingGroup(data.reservationId());
         if (group.stream().noneMatch(r -> data.reservationId().equals(r.getId())
-                && com.lunaris.ansenuza.domain.model.service.ReservationUpdateCapacityService.active(r))) {
+                && ReservationUpdateCapacityService.active(r))) {
             throw new DomainValidationException("No se puede facturar un tramo cancelado.");
         }
-        group = group.stream().filter(com.lunaris.ansenuza.domain.model.service.ReservationUpdateCapacityService::active).toList();
+        group = group.stream().filter(ReservationUpdateCapacityService::active).toList();
         if (group.stream().anyMatch(r -> !r.isPaymentValidatedForBilling())) {
             throw new DomainValidationException(
                     "La factura solo puede registrarse después de confirmar el pago de todos los tramos.");
         }
-        if (com.lunaris.ansenuza.domain.model.service.BookingInvoiceAmount.total(group).compareTo(data.amount()) != 0) {
-            throw new DomainValidationException("El precio del viaje cambió durante la emisión. Volvé a intentar.");
+        Reservation primary = group.stream().filter(r -> data.reservationId().equals(r.getId()))
+                .findFirst().orElseThrow();
+        if (primary.isBillingPaymentPartial()) {
+            throw new DomainValidationException("La reserva tiene saldo pendiente.");
+        }
+        if (BookingInvoiceAmount.billableAmount(primary, group).compareTo(data.amount()) != 0) {
+            throw new DomainValidationException("El monto a facturar cambió durante la emisión. Volvé a intentar.");
         }
         Invoice invoice = invoiceRepository.findByReservationIdForUpdate(data.reservationId())
                 .orElseGet(Invoice::new);
@@ -76,6 +73,48 @@ public class InvoicePersistenceService {
         }
         group.forEach(r -> r.setInvoiceIssued(true));
         return invoice;
+    }
+
+    @Transactional
+    public void updateBillingAmount(UUID reservationId, BigDecimal amount, boolean partial) {
+        if (amount == null || amount.signum() <= 0 || amount.stripTrailingZeros().scale() > 2
+                || amount.compareTo(new BigDecimal("1000000000000")) >= 0) {
+            throw new DomainValidationException("Ingresá un monto positivo con hasta 12 enteros y 2 decimales.");
+        }
+        var group = lockBillingGroup(reservationId);
+        var primary = group.stream().filter(ReservationUpdateCapacityService::active)
+                .filter(r -> r.getReservationCode() != null && r.getReservationCode().endsWith("-IDA"))
+                .findFirst().orElseGet(() -> group.stream().filter(r -> reservationId.equals(r.getId()))
+                        .findFirst().orElseThrow(() -> new AgendaTripNotFoundException(reservationId)));
+        if (!ReservationUpdateCapacityService.active(primary)) {
+            throw new DomainValidationException("No se puede editar el monto de una reserva cancelada.");
+        }
+        if (group.stream().anyMatch(Reservation::isInvoiceIssued)
+                || invoiceRepository.existsByReservationIdIn(group.stream().map(Reservation::getId).toList())) {
+            throw new DomainValidationException("La reserva ya tiene una factura registrada.");
+        }
+        if (BookingInvoiceAmount.total(group.stream().filter(ReservationUpdateCapacityService::active).toList())
+                .signum() <= 0) {
+            throw new DomainValidationException("No se emiten facturas fiscales para reservas bonificadas al 100%.");
+        }
+        primary.setBillingAmount(amount);
+        primary.setBillingPaymentPartial(partial);
+    }
+
+    private List<Reservation> lockBillingGroup(UUID reservationId) {
+        String groupCode = reservations.findBillingGroupCodeById(reservationId).orElse(null);
+        var group = groupCode == null
+                ? List.of(reservations.findByIdForUpdate(reservationId)
+                        .orElseThrow(() -> new AgendaTripNotFoundException(reservationId)))
+                : reservations.findReservationGroupForUpdate(groupCode);
+        if (group.isEmpty()) {
+            group = List.of(reservations.findByIdForUpdate(reservationId)
+                    .orElseThrow(() -> new AgendaTripNotFoundException(reservationId)));
+        }
+        // OpenEntityManagerInView puede haber cargado las reservas antes del bloqueo.
+        // Refrescar con las filas ya bloqueadas evita facturar un estado de pago anterior.
+        group.forEach(entityManager::refresh);
+        return group;
     }
 
     @Transactional

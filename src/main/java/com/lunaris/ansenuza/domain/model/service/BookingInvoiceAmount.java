@@ -17,6 +17,10 @@ public final class BookingInvoiceAmount {
                 : reservation.getReservationCode().replaceFirst("-(IDA|VUELTA)$", "");
     }
 
+    public static BigDecimal billableAmount(Reservation primary, List<Reservation> legs) {
+        return primary.getBillingAmount() == null ? total(legs) : primary.getBillingAmount();
+    }
+
     public static BigDecimal total(List<Reservation> legs) {
         var groupAmounts = legs.stream().filter(Reservation::isAmountIsGroupTotal)
                 .map(r -> zero(r.getAmount()).stripTrailingZeros()).distinct().toList();
