@@ -16,5 +16,10 @@ public record PendingInvoiceRow(
         LocalDate travelDate,
         String route,
         boolean paymentVerified,
-        boolean paymentPartial
-) {}
+        boolean paymentPartial,
+        BigDecimal approvedAmount
+) {
+    public boolean hasAmountMismatch() {
+        return approvedAmount != null && amount.compareTo(approvedAmount) != 0;
+    }
+}

@@ -11,6 +11,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.dao.DataIntegrityViolationException;
 import com.lunaris.ansenuza.application.port.InvoiceStoragePort;
 import com.lunaris.ansenuza.application.port.InvoiceStoragePort.StoredInvoice;
+import com.lunaris.ansenuza.domain.exception.DomainValidationException;
 import com.lunaris.ansenuza.domain.model.Invoice;
 import com.lunaris.ansenuza.domain.model.Reservation;
 import com.lunaris.ansenuza.domain.repository.InvoiceRepository;
@@ -49,6 +50,10 @@ public class IssueInvoiceUseCase {
 
     /** Emite (o re-sube) la factura de una reserva y la envía por WhatsApp. */
     public Invoice issue(UUID reservationId, byte[] pdfBytes) {
+        return issue(reservationId, pdfBytes, null);
+    }
+
+    public Invoice issue(UUID reservationId, byte[] pdfBytes, BigDecimal declaredPdfAmount) {
         Reservation reservation = reservationRepository.findById(reservationId)
                 .orElseThrow(() -> new IllegalArgumentException("Reserva no encontrada: " + reservationId));
         if (!com.lunaris.ansenuza.domain.model.service.ReservationUpdateCapacityService.active(reservation)) {
@@ -60,12 +65,18 @@ public class IssueInvoiceUseCase {
         }
         Reservation primary = BookingInvoiceAmount.primaryReservation(group, reservation);
         if (primary.isBillingPaymentPartial()) {
-            throw new com.lunaris.ansenuza.domain.exception.DomainValidationException(
+            throw new DomainValidationException(
                     "La reserva tiene saldo pendiente. Marcá el pago como completo antes de emitir.");
         }
         BigDecimal invoiceAmount = BookingInvoiceAmount.billableAmount(primary, group);
         if (invoiceAmount.signum() <= 0) {
             throw new IllegalStateException("No se emiten facturas fiscales para reservas bonificadas al 100%.");
+        }
+
+        BookingInvoiceAmount.requireMatchingApproval(invoiceAmount, group);
+        if (declaredPdfAmount != null && declaredPdfAmount.compareTo(invoiceAmount) != 0) {
+            throw new DomainValidationException(
+                    "El monto declarado del PDF debe coincidir con el pago aprobado.");
         }
 
         String invoiceNumber = invoicePersistenceService.findInvoiceNumber(primary.getId())

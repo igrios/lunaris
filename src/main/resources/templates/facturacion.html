@@ -135,7 +135,7 @@
                                     <div class="fw-semibold"
                                          th:text="${'$' + #numbers.formatDecimal(row.amount, 1, 'POINT', 2, 'COMMA')}">$0,00</div>
                                     <span th:if="${row.paymentPartial}" class="badge bg-warning text-dark">Saldo pendiente</span>
-                                    <span th:if="${row.paymentVerified and !row.paymentPartial}"
+                                    <span th:if="${row.paymentVerified and !row.paymentPartial and !row.hasAmountMismatch()}"
                                           class="badge bg-success">Listo para facturar</span>
                                     <details class="billing-amount-editor mt-2 text-start">
                                         <summary class="btn btn-outline-primary btn-sm">Editar monto y saldo</summary>
@@ -165,9 +165,16 @@
                                     <div th:if="${row.paymentPartial}" class="alert alert-warning py-2 mb-2">
                                         Completá el saldo antes de emitir.
                                     </div>
-                                    <form th:if="${row.paymentVerified and !row.paymentPartial}" th:action="@{'/facturacion/emitir/' + ${row.reservationId}}"
-                                          method="post" enctype="multipart/form-data" class="d-flex gap-2">
+                                    <div th:if="${row.hasAmountMismatch()}" class="alert alert-warning py-2 mb-2"
+                                         th:text="${'El monto a facturar difiere del pago aprobado ($' + #numbers.formatDecimal(row.approvedAmount, 1, 'POINT', 2, 'COMMA') + ').'}"></div>
+                                    <form th:if="${row.paymentVerified and !row.paymentPartial and !row.hasAmountMismatch()}" th:action="@{'/facturacion/emitir/' + ${row.reservationId}}"
+                                          method="post" enctype="multipart/form-data" class="d-flex flex-wrap gap-2">
                                         <input type="hidden" name="periodo" th:value="${period}">
+                                        <label class="form-label mb-0">
+                                            Monto del PDF
+                                            <input type="number" name="montoPdf" min="0.01" step="0.01"
+                                                   class="form-control form-control-sm" required>
+                                        </label>
                                         <input type="file" name="pdf" accept="application/pdf"
                                                class="form-control form-control-sm" style="max-width: 220px;" required>
                                         <button type="submit" class="btn btn-success btn-sm fw-bold">

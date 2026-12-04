@@ -427,7 +427,7 @@ public class AgendaViewController {
     // 💳 3. Confirmación asíncrona de pago
     @PostMapping("/api/agenda/confirmar-pago/{id}")
     @ResponseBody
-    public ResponseEntity<PaymentVerificationResponse> verifyPayment(@PathVariable UUID id) {
+    public ResponseEntity<?> verifyPayment(@PathVariable UUID id) {
         try {
             Reservation reservation = confirmPaymentUseCase.execute(id);
             List<UUID> synchronizedReservationIds = linkedReservations(reservation).stream()
@@ -436,7 +436,9 @@ public class AgendaViewController {
 
             return ResponseEntity.ok(new PaymentVerificationResponse(
                     synchronizedReservationIds, true, "CONFIRMED"));
-        } catch (IllegalArgumentException | DomainValidationException exception) {
+        } catch (DomainValidationException exception) {
+            return ResponseEntity.unprocessableEntity().body(java.util.Map.of("message", exception.getMessage()));
+        } catch (IllegalArgumentException exception) {
             return ResponseEntity.notFound().build();
         } catch (IllegalStateException exception) {
             return ResponseEntity.status(409).build();
@@ -444,11 +446,8 @@ public class AgendaViewController {
     }
 
     private List<Reservation> linkedReservations(Reservation reservation) {
-        String reservationCode = reservation.getReservationCode();
-        if (reservationCode == null || reservationCode.isBlank()) {
-            return List.of(reservation);
-        }
-        String groupCode = reservationCode.replaceFirst("-(IDA|VUELTA)$", "");
+        String groupCode = com.lunaris.ansenuza.domain.model.service.BookingInvoiceAmount.groupCode(reservation);
+        if (groupCode.startsWith("UUID:")) return List.of(reservation);
         List<Reservation> linked = reservationRepository.findReservationGroup(groupCode);
         return linked.isEmpty() ? List.of(reservation) : linked;
     }

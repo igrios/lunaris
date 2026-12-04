@@ -5,7 +5,10 @@ import java.util.List;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import com.lunaris.ansenuza.domain.exception.DomainValidationException;
 import com.lunaris.ansenuza.domain.model.Reservation;
+import com.lunaris.ansenuza.domain.model.service.BookingInvoiceAmount;
+import com.lunaris.ansenuza.domain.model.service.ReservationUpdateCapacityService;
 import com.lunaris.ansenuza.domain.model.service.PromotionService;
 import com.lunaris.ansenuza.domain.repository.ReservationRepository;
 import com.lunaris.ansenuza.domain.repository.ReservationEventRepository;
@@ -52,24 +55,23 @@ public class ConfirmPaymentUseCase {
 
     @Transactional
     public Reservation execute(UUID reservationId) {
-        Reservation initial = reservationRepository.findById(reservationId)
-                .orElseThrow(() -> new IllegalArgumentException("Reserva no encontrada: " + reservationId));
-        String groupCode = groupCode(initial.getReservationCode());
-        List<Reservation> group;
-        Reservation selected;
-        if (groupCode == null) {
-            selected = reservationRepository.findByIdForUpdate(reservationId)
-                    .orElseThrow(() -> new IllegalArgumentException(
-                            "Reserva no encontrada: " + reservationId));
-            group = List.of(selected);
-        } else {
-            group = reservationRepository.findReservationGroupForUpdate(groupCode);
-            selected = group.stream()
-                    .filter(reservation -> reservationId.equals(reservation.getId()))
-                    .findFirst()
-                    .orElseThrow(() -> new IllegalStateException(
-                            "El grupo de reserva cambió durante la confirmación."));
+        String groupCode = reservationRepository.findBillingGroupCodeById(reservationId).orElse(null);
+        List<Reservation> group = groupCode == null ? List.of()
+                : reservationRepository.findReservationGroupForUpdate(groupCode);
+        if (group.isEmpty()) {
+            group = List.of(reservationRepository.findByIdForUpdate(reservationId)
+                    .orElseThrow(() -> new IllegalArgumentException("Reserva no encontrada: " + reservationId)));
         }
+        Reservation selected = group.stream().filter(reservation -> reservationId.equals(reservation.getId()))
+                .findFirst().orElseThrow(() -> new IllegalStateException(
+                        "El grupo de reserva cambió durante la confirmación."));
+        if (!ReservationUpdateCapacityService.active(selected)) {
+            throw new DomainValidationException(
+                    "No se puede aprobar el pago de un tramo cancelado o vencido.");
+        }
+        group = group.stream().filter(ReservationUpdateCapacityService::active).toList();
+        String approval = BookingInvoiceAmount.recordApproval(
+                BookingInvoiceAmount.primaryReservation(group, selected), group);
         String promotionCode = group.stream()
                 .map(Reservation::getPromotionCode)
                 .filter(code -> code != null && !code.isBlank())
@@ -92,16 +94,15 @@ public class ConfirmPaymentUseCase {
         LocalDateTime confirmedAt = com.lunaris.ansenuza.shared.ArgentinaTime.now();
         group.forEach(reservation -> {
             reservation.setPaymentVerified(true);
+            if (reservation.getPaymentConfirmedAt() == null) reservation.setPaymentConfirmedAt(confirmedAt);
             reservation.synchronizePaymentAndBilling();
-            reservation.setStatus("CONFIRMED");
-            reservation.setPaymentConfirmedAt(confirmedAt);
             reservation.setPaymentExpiresAt(null);
         });
         reservationRepository.saveAll(group);
         if (eventRepository != null) group.forEach(reservation -> eventRepository.save(
                 ReservationEvent.builder().reservationId(reservation.getId())
                         .eventType("PAYMENT_VERIFIED")
-                        .description("Pago verificado y reserva confirmada.")
+                        .description(approval)
                         .triggeredBy("OPERATOR").build()));
         completeWaitingListEntries(group, phoneNumber);
         notifyPaymentConfirmation(selected);
@@ -152,12 +153,4 @@ public class ConfirmPaymentUseCase {
         }
     }
 
-    private String groupCode(String reservationCode) {
-        if (reservationCode == null || reservationCode.isBlank()
-                || !(reservationCode.endsWith("-IDA")
-                || reservationCode.endsWith("-VUELTA"))) {
-            return null;
-        }
-        return reservationCode.replaceFirst("-(IDA|VUELTA)$", "");
-    }
 }

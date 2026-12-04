@@ -64,7 +64,7 @@ class InvoicePersistenceServiceTest {
     }
 
     @Test
-    void usesEditedBillingAmountOnlyWhenBalanceIsComplete() {
+    void rejectsDivergentAmountsAndRequiresCompleteBalance() {
         Passenger passenger = passengers.saveAndFlush(Passenger.builder()
                 .firstName("Eva").lastName("Díaz").phone("543511112223").build());
         Reservation reservation = reservations.saveAndFlush(Reservation.builder()
@@ -87,10 +87,13 @@ class InvoicePersistenceServiceTest {
                 .isInstanceOf(DomainValidationException.class)
                 .hasMessageContaining("saldo pendiente");
 
-        service.updateBillingAmount(reservation.getId(), adjusted, false);
+        assertThatThrownBy(() -> service.updateBillingAmount(reservation.getId(), adjusted, false))
+                .isInstanceOf(DomainValidationException.class)
+                .hasMessageContaining("no coincide con el pago aprobado");
+        service.updateBillingAmount(reservation.getId(), new BigDecimal("10000"), false);
         entityManager.flush();
-        Invoice issued = service.persistUploadedInvoice(upload);
-        assertThat(issued.getAmount()).isEqualByComparingTo(adjusted);
+        Invoice issued = service.persistUploadedInvoice(data(reservation, "F-2026-00002", "/invoice/new.pdf"));
+        assertThat(issued.getAmount()).isEqualByComparingTo("10000");
         assertThatThrownBy(() -> service.updateBillingAmount(reservation.getId(), adjusted, false))
                 .isInstanceOf(DomainValidationException.class)
                 .hasMessageContaining("factura registrada");

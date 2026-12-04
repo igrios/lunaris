@@ -4,6 +4,7 @@ import com.lunaris.ansenuza.domain.exception.AgendaTripNotFoundException;
 import com.lunaris.ansenuza.domain.exception.DomainValidationException;
 import com.lunaris.ansenuza.domain.model.PaymentStatus;
 import com.lunaris.ansenuza.domain.model.Reservation;
+import com.lunaris.ansenuza.domain.model.service.BookingInvoiceAmount;
 import com.lunaris.ansenuza.domain.model.ReservationEvent;
 import com.lunaris.ansenuza.domain.repository.ReservationEventRepository;
 import com.lunaris.ansenuza.domain.repository.ReservationRepository;
@@ -36,6 +37,8 @@ public class MarkTripAsPaidService {
             throw new DomainValidationException("No se puede registrar el pago de un viaje cancelado o vencido.");
         }
         group = group.stream().filter(com.lunaris.ansenuza.domain.model.service.ReservationUpdateCapacityService::active).toList();
+        String approval = BookingInvoiceAmount.recordApproval(
+                BookingInvoiceAmount.primaryReservation(group, selected), group);
         var paidAt = ArgentinaTime.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
         for (Reservation leg : group) {
             leg.setRequiresInvoice(true);
@@ -49,7 +52,7 @@ public class MarkTripAsPaidService {
             leg.setPaymentExpiresAt(null);
             leg.setStatus("CONFIRMED");
             events.save(ReservationEvent.builder().reservationId(leg.getId())
-                    .eventType("PAYMENT_VERIFIED").description("Pago de viaje especial registrado; facturación habilitada.")
+                    .eventType("PAYMENT_VERIFIED").description(approval)
                     .triggeredBy(operator).build());
         }
         reservations.saveAllAndFlush(group);

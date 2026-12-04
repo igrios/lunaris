@@ -4,6 +4,8 @@ import com.lunaris.ansenuza.application.payment.BankPaymentReservationPort;
 import com.lunaris.ansenuza.application.payment.ReservationPaymentCandidate;
 import com.lunaris.ansenuza.application.usecase.ConfirmPaymentUseCase;
 import com.lunaris.ansenuza.domain.model.Reservation;
+import com.lunaris.ansenuza.domain.model.service.BookingInvoiceAmount;
+import com.lunaris.ansenuza.domain.model.service.ReservationUpdateCapacityService;
 import com.lunaris.ansenuza.domain.repository.ReservationRepository;
 import java.math.BigDecimal;
 import java.util.List;
@@ -46,14 +48,8 @@ public class JpaBankPaymentReservationAdapter implements BankPaymentReservationP
     }
 
     private BigDecimal expectedTotal(List<Reservation> reservations) {
-        return reservations.stream()
-                .map(reservation -> nullSafe(reservation.getAmount())
-                        .add(nullSafe(reservation.getExtraAmount())))
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-    }
-
-    private BigDecimal nullSafe(BigDecimal amount) {
-        return amount == null ? BigDecimal.ZERO : amount;
+        return BookingInvoiceAmount.total(reservations.stream()
+                .filter(ReservationUpdateCapacityService::active).toList());
     }
 
     private String groupCode(String reservationCode) {

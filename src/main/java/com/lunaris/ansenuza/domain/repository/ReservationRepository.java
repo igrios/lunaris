@@ -150,8 +150,10 @@ public interface ReservationRepository extends JpaRepository<Reservation, UUID> 
     @Query("""
            SELECT r FROM Reservation r
            WHERE r.bookingGroupCode = :groupCode
-              OR r.reservationCode = CONCAT(:groupCode, '-IDA')
-              OR r.reservationCode = CONCAT(:groupCode, '-VUELTA')
+              OR (TRIM(COALESCE(r.bookingGroupCode, '')) = '' AND (
+                  r.reservationCode = :groupCode
+                  OR r.reservationCode = CONCAT(:groupCode, '-IDA')
+                  OR r.reservationCode = CONCAT(:groupCode, '-VUELTA')))
            """)
     List<Reservation> findReservationGroup(@Param("groupCode") String groupCode);
 
@@ -175,9 +177,11 @@ public interface ReservationRepository extends JpaRepository<Reservation, UUID> 
     @Query("""
            SELECT r FROM Reservation r
            WHERE r.bookingGroupCode = :groupCode
-              OR r.reservationCode = CONCAT(:groupCode, '-IDA')
-              OR r.reservationCode = CONCAT(:groupCode, '-VUELTA')
-           ORDER BY r.reservationCode
+              OR (TRIM(COALESCE(r.bookingGroupCode, '')) = '' AND (
+                  r.reservationCode = :groupCode
+                  OR r.reservationCode = CONCAT(:groupCode, '-IDA')
+                  OR r.reservationCode = CONCAT(:groupCode, '-VUELTA')))
+           ORDER BY r.reservationCode, r.id
            """)
     List<Reservation> findReservationGroupForUpdate(@Param("groupCode") String groupCode);
 
@@ -432,11 +436,33 @@ public interface ReservationRepository extends JpaRepository<Reservation, UUID> 
            """)
     List<Reservation> findPendingInvoiceReservations();
 
-    // 💰 INGRESO DE DINERO: suma de todos los tramos confirmados; en ida y vuelta
-    // cada tramo lleva la mitad del importe neto, por lo que la suma es el total cobrado.
-    @Query("SELECT COALESCE(SUM(COALESCE(r.amount, 0) + COALESCE(r.extraAmount, 0)), 0) FROM Reservation r " +
-           "WHERE r.paymentConfirmedAt >= :start AND r.paymentConfirmedAt < :end " +
-           "AND UPPER(COALESCE(r.status, '')) NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED')")
+    // Los cobros legados con total replicado aportan un solo importe base por grupo.
+    @Query(value = """
+           WITH legacy_group_totals AS (
+               SELECT MIN(payment_confirmed_at) AS confirmed_at, MAX(COALESCE(amount, 0)) AS amount
+               FROM reservations
+               WHERE payment_confirmed_at < :end AND approved_payment_amount IS NULL
+                 AND amount_is_group_total = true
+                 AND UPPER(COALESCE(status, '')) NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED')
+               GROUP BY COALESCE(NULLIF(TRIM(booking_group_code), ''),
+                   CASE
+                       WHEN reservation_code LIKE '%-IDA' THEN SUBSTRING(reservation_code, 1, LENGTH(reservation_code) - 4)
+                       WHEN reservation_code LIKE '%-VUELTA' THEN SUBSTRING(reservation_code, 1, LENGTH(reservation_code) - 7)
+                       ELSE reservation_code
+                   END, CONCAT('UUID:', CAST(id AS VARCHAR)))
+           )
+           SELECT COALESCE(SUM(income.amount), 0)
+           FROM (
+               SELECT COALESCE(approved_payment_amount,
+                   CASE WHEN amount_is_group_total = true THEN 0 ELSE COALESCE(amount, 0) END
+                   + COALESCE(extra_amount, 0)) AS amount
+               FROM reservations
+               WHERE payment_confirmed_at >= :start AND payment_confirmed_at < :end
+                 AND UPPER(COALESCE(status, '')) NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED')
+               UNION ALL
+               SELECT amount FROM legacy_group_totals WHERE confirmed_at >= :start
+           ) income
+           """, nativeQuery = true)
     BigDecimal sumConfirmedIncomeBetween(@Param("start") LocalDateTime start, @Param("end") LocalDateTime end);
 
     @Query("SELECT COUNT(r) FROM Reservation r " +

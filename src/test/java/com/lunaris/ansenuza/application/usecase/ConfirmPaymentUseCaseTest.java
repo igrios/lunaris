@@ -8,6 +8,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.ArgumentMatchers.anyString;
 
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -31,7 +32,7 @@ class ConfirmPaymentUseCaseTest {
         Reservation inbound = reservation(UUID.randomUUID(), "MOR-COR-001-VUELTA", "1234", false);
         ReservationRepository repository = mock(ReservationRepository.class);
         PromotionService promotionService = mock(PromotionService.class);
-        when(repository.findById(selectedId)).thenReturn(Optional.of(outbound));
+        when(repository.findBillingGroupCodeById(selectedId)).thenReturn(Optional.of("MOR-COR-001"));
         when(repository.findReservationGroupForUpdate("MOR-COR-001"))
                 .thenReturn(List.of(outbound, inbound));
 
@@ -51,7 +52,7 @@ class ConfirmPaymentUseCaseTest {
         Reservation reservation = reservation(selectedId, "MOR-COR-002-IDA", "5678", true);
         ReservationRepository repository = mock(ReservationRepository.class);
         PromotionService promotionService = mock(PromotionService.class);
-        when(repository.findById(selectedId)).thenReturn(Optional.of(reservation));
+        when(repository.findBillingGroupCodeById(selectedId)).thenReturn(Optional.of("MOR-COR-002"));
         when(repository.findReservationGroupForUpdate("MOR-COR-002"))
                 .thenReturn(List.of(reservation));
 
@@ -66,7 +67,6 @@ class ConfirmPaymentUseCaseTest {
         Reservation oneWay = reservation(selectedId, "MOR-COR-003", null, false);
         ReservationRepository repository = mock(ReservationRepository.class);
         PromotionService promotionService = mock(PromotionService.class);
-        when(repository.findById(selectedId)).thenReturn(Optional.of(oneWay));
         when(repository.findByIdForUpdate(selectedId)).thenReturn(Optional.of(oneWay));
 
         Reservation result = new ConfirmPaymentUseCase(repository, promotionService,
@@ -91,7 +91,6 @@ class ConfirmPaymentUseCaseTest {
         ReservationRepository reservations = mock(ReservationRepository.class);
         WaitingListRepository waitingList = mock(WaitingListRepository.class);
         ConversationSessionRepository sessions = mock(ConversationSessionRepository.class);
-        when(reservations.findById(reservationId)).thenReturn(Optional.of(reservation));
         when(reservations.findByIdForUpdate(reservationId)).thenReturn(Optional.of(reservation));
         when(waitingList.findByIdForUpdate(7L)).thenReturn(Optional.of(entry));
 
@@ -113,7 +112,6 @@ class ConfirmPaymentUseCaseTest {
                 .firstName("Ana").phone("543511112222").build());
         ReservationRepository reservations = mock(ReservationRepository.class);
         MessagingPort messaging = mock(MessagingPort.class);
-        when(reservations.findById(reservationId)).thenReturn(Optional.of(reservation));
         when(reservations.findByIdForUpdate(reservationId)).thenReturn(Optional.of(reservation));
 
         new ConfirmPaymentUseCase(reservations, mock(PromotionService.class),
@@ -134,13 +132,38 @@ class ConfirmPaymentUseCaseTest {
         reservation.setManualNotificationPending(true);
         var repository = mock(ReservationRepository.class);
         var messaging = mock(MessagingPort.class);
-        when(repository.findById(id)).thenReturn(Optional.of(reservation));
         when(repository.findByIdForUpdate(id)).thenReturn(Optional.of(reservation));
         new ConfirmPaymentUseCase(repository, mock(PromotionService.class), mock(WaitingListRepository.class),
                 mock(ConversationSessionRepository.class), null, messaging).execute(id);
         assertEquals(com.lunaris.ansenuza.domain.model.PaymentStatus.PAID, reservation.getPaymentStatus());
         assertTrue(reservation.getRequiresInvoice());
         org.mockito.Mockito.verifyNoInteractions(messaging);
+    }
+
+    @Test
+    void retainsTheBillingAdjustmentAndAuditsTheDifferenceOnApproval() {
+        UUID id = UUID.randomUUID();
+        var reservation = reservation(id, "AJUSTE-1", null, false);
+        reservation.setAmount(new BigDecimal("10000"));
+        reservation.setExtraAmount(new BigDecimal("500"));
+        reservation.setBillingAmount(new BigDecimal("11000"));
+        var repository = mock(ReservationRepository.class);
+        var events = mock(com.lunaris.ansenuza.domain.repository.ReservationEventRepository.class);
+        when(repository.findByIdForUpdate(id)).thenReturn(Optional.of(reservation));
+        var useCase = new ConfirmPaymentUseCase(repository, mock(PromotionService.class),
+                mock(WaitingListRepository.class), mock(ConversationSessionRepository.class), events);
+
+        useCase.execute(id);
+        var confirmedAt = reservation.getPaymentConfirmedAt();
+        reservation.setAmount(new BigDecimal("12000"));
+        useCase.execute(id);
+
+        assertEquals(new BigDecimal("10500"), reservation.getApprovedPaymentAmount());
+        assertEquals(new BigDecimal("11000"), reservation.getBillingAmount());
+        assertEquals(confirmedAt, reservation.getPaymentConfirmedAt());
+        verify(events).save(org.mockito.ArgumentMatchers.argThat(event ->
+                event.getDescription().contains("10500") && event.getDescription().contains("11000")
+                        && event.getDescription().contains("Diferencia")));
     }
 
     private ConfirmPaymentUseCase newUseCase(

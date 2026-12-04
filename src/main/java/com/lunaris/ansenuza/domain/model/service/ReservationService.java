@@ -454,6 +454,10 @@ public class ReservationService {
                     reservationEventRepository.save(eventVuelta);
         }
 
+        if (savedReservations.stream().allMatch(Reservation::isPaymentValidatedForBilling)) {
+            BookingInvoiceAmount.recordApproval(
+                    BookingInvoiceAmount.primaryReservation(savedReservations, savedMain), savedReservations);
+        }
         notificationEvents.publishEvent(com.lunaris.ansenuza.domain.model.OperatorNotification.reservation(savedReservations));
         return savedReservations;
     }
@@ -536,14 +540,21 @@ public class ReservationService {
                 : reservationRepository.findReservationGroupForUpdate(groupCode);
         Reservation selected = group.stream().filter(item -> id.equals(item.getId())).findFirst()
                 .orElseThrow(() -> new IllegalStateException("El grupo de reserva está incompleto."));
+        if (!ReservationUpdateCapacityService.active(selected)) {
+            throw new DomainValidationException("No se puede aprobar el pago de un tramo cancelado o vencido.");
+        }
+        group = group.stream().filter(ReservationUpdateCapacityService::active).toList();
+        var primary = BookingInvoiceAmount.primaryReservation(group, selected);
+        String approval = BookingInvoiceAmount.recordApproval(primary, group);
         LocalDateTime confirmedAt = com.lunaris.ansenuza.shared.ArgentinaTime.now();
         group.forEach(reservation -> {
             reservation.setPaymentVerified(true);
+            if (reservation.getPaymentConfirmedAt() == null) reservation.setPaymentConfirmedAt(confirmedAt);
             reservation.synchronizePaymentAndBilling();
-            reservation.setStatus("CONFIRMED");
-            reservation.setPaymentConfirmedAt(confirmedAt);
         });
         reservationRepository.saveAllAndFlush(group);
+        reservationEventRepository.save(ReservationEvent.builder().reservationId(primary.getId())
+                .eventType("PAYMENT_VERIFIED").description(approval).triggeredBy("OPERATOR").build());
         return selected;
     }
 
@@ -1094,15 +1105,9 @@ public class ReservationService {
             if (updatedData.getCompanionNames() != null) reservation.setCompanionNames(updatedData.getCompanionNames());
             if (updatedData.getAmount() != null) reservation.setAmount(updatedData.getAmount());
             
-            if (updatedData.getPaymentVerified() != null) {
-                reservation.setPaymentVerified(updatedData.getPaymentVerified());
-                if (Boolean.TRUE.equals(updatedData.getPaymentVerified())) {
-                    reservation.setStatus("CONFIRMED");
-                    if (reservation.getPaymentConfirmedAt() == null) {
-                        reservation.setPaymentConfirmedAt(
-                                com.lunaris.ansenuza.shared.ArgentinaTime.now());
-                    }
-                }
+            boolean approvingPayment = Boolean.TRUE.equals(updatedData.getPaymentVerified());
+            if (Boolean.FALSE.equals(updatedData.getPaymentVerified())) {
+                reservation.setPaymentVerified(false);
             }
             if (updatedData.getStatus() != null) reservation.setStatus(updatedData.getStatus());
             if (updatedData.getNotes() != null) reservation.setNotes(updatedData.getNotes());
@@ -1121,7 +1126,9 @@ public class ReservationService {
                     && !reservation.getBookingGroupCode().isBlank()
                             ? reservation.getBookingGroupCode()
                             : paymentGroupCode(reservation.getReservationCode());
-            if (updatedData.getPaymentVerified() != null && paymentGroup != null) {
+            if (approvingPayment) {
+                saved = verifyPayment(id);
+            } else if (updatedData.getPaymentVerified() != null && paymentGroup != null) {
                 List<Reservation> lockedLinked = reservationRepository
                         .findByBookingGroupCodeForUpdate(paymentGroup);
                 if (lockedLinked.isEmpty()) {

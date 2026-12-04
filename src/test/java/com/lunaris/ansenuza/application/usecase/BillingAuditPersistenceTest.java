@@ -11,7 +11,8 @@ import org.springframework.context.annotation.Import;
 import static org.assertj.core.api.Assertions.*;
 
 @DataJpaTest(properties = {"spring.flyway.enabled=false", "spring.jpa.hibernate.ddl-auto=create-drop"})
-@Import({GetBillingPanelUseCase.class, InvoicePersistenceService.class})
+@Import({GetBillingPanelUseCase.class, InvoicePersistenceService.class,
+        ConfirmPaymentUseCase.class, IssueInvoiceUseCase.class})
 class BillingAuditPersistenceTest {
     @Autowired ReservationRepository reservations;
     @Autowired PassengerRepository passengers;
@@ -19,6 +20,18 @@ class BillingAuditPersistenceTest {
     @Autowired GetBillingPanelUseCase panel;
     @Autowired InvoicePersistenceService persistence;
     @Autowired jakarta.persistence.EntityManager entityManager;
+    @Autowired ConfirmPaymentUseCase confirmation;
+    @Autowired IssueInvoiceUseCase issuing;
+    @Autowired ReservationEventRepository events;
+    @Autowired WaitingListRepository waitingLists;
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.lunaris.ansenuza.domain.model.service.PromotionService promotions;
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.lunaris.ansenuza.application.port.MessagingPort messaging;
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.lunaris.ansenuza.application.port.InvoiceStoragePort storage;
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    ManualReservationNotificationService notifications;
 
     Reservation leg(String code, boolean requested) {
         var passenger = passengers.saveAndFlush(Passenger.builder().firstName("Auditoria")
@@ -54,6 +67,88 @@ class BillingAuditPersistenceTest {
         persistence.persistUploadedInvoice(data(outbound));
         persistence.persistUploadedInvoice(data(back));
         assertThat(invoices.count()).isEqualTo(2);
+    }
+
+    @Test void agendaPreservesBillingAdjustmentAndBlocksIssuingUntilReconciled() {
+        var reservation = pendingLeg("AUDIT-IDA", false);
+        persistence.updateBillingAmount(reservation.getId(), new BigDecimal("82000"), false);
+        entityManager.flush();
+        entityManager.clear();
+        var agenda = new com.lunaris.ansenuza.infrastructure.web.controller.AgendaViewController(
+                reservations, null, null, confirmation, null, null, waitingLists, null, null, null);
+
+        assertThat(agenda.verifyPayment(reservation.getId()).getStatusCode().is2xxSuccessful()).isTrue();
+        entityManager.flush();
+        entityManager.clear();
+
+        assertThat(panel.execute().pendientes().getFirst()).satisfies(row -> {
+            assertThat(row.amount()).isEqualByComparingTo("82000");
+            assertThat(row.approvedAmount()).isEqualByComparingTo("79000");
+            assertThat(row.hasAmountMismatch()).isTrue();
+        });
+        assertThat(events.findAll()).anyMatch(event -> event.getDescription().contains("Diferencia"));
+        assertThatThrownBy(() -> issuing.issue(reservation.getId(), new byte[]{1}, new BigDecimal("82000")))
+                .hasMessageContaining("no coincide con el pago aprobado");
+        org.mockito.Mockito.verifyNoInteractions(storage);
+        assertThat(invoices.count()).isZero();
+    }
+
+    @Test void sharedRoundTripTotalIsCountedOnceBeforeAndAfterIssuingAndSending() {
+        var outbound = pendingLeg("AUDIT-IDA", true);
+        var back = pendingLeg("AUDIT-VUELTA", true);
+        back.setExtraAmount(new BigDecimal("500"));
+        entityManager.flush();
+        entityManager.clear();
+
+        confirmation.execute(back.getId());
+        entityManager.flush();
+        entityManager.clear();
+        assertIncome("79500");
+        assertThat(reservations.findById(outbound.getId()).orElseThrow().getApprovedPaymentAmount())
+                .isEqualByComparingTo("79000");
+        assertThat(reservations.findById(back.getId()).orElseThrow().getApprovedPaymentAmount())
+                .isEqualByComparingTo("500");
+
+        assertThatThrownBy(() -> issuing.issue(back.getId(), new byte[]{1}, new BigDecimal("79000")))
+                .hasMessageContaining("monto declarado del PDF");
+        org.mockito.Mockito.verifyNoInteractions(storage);
+        org.mockito.Mockito.when(storage.store(org.mockito.ArgumentMatchers.any(byte[].class),
+                org.mockito.ArgumentMatchers.anyString())).thenReturn(
+                new com.lunaris.ansenuza.application.port.InvoiceStoragePort.StoredInvoice("/audit.pdf", "/audit.pdf"));
+        org.mockito.Mockito.when(notifications.invoiceReady(org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.eq(true))).thenReturn(true);
+        var invoice = issuing.issue(back.getId(), new byte[]{1}, new BigDecimal("79500"));
+        assertThat(invoice.getAmount()).isEqualByComparingTo("79500");
+        assertThat(invoice.getSentViaWhatsapp()).isTrue();
+        entityManager.flush();
+        entityManager.clear();
+        assertIncome("79500");
+        issuing.resend(invoice.getId());
+        assertIncome("79500");
+        assertThat(invoices.count()).isEqualTo(1);
+    }
+
+    @Test void legacyGroupTotalIsCountedOnceWithoutAnApprovalSnapshot() {
+        leg("AUDIT-IDA", true).setAmountIsGroupTotal(true);
+        leg("AUDIT-VUELTA", true).setAmountIsGroupTotal(true);
+        entityManager.flush();
+        assertIncome("79000");
+    }
+
+    private Reservation pendingLeg(String code, boolean groupTotal) {
+        var reservation = leg(code, true);
+        reservation.setPaymentVerified(false);
+        reservation.setPaymentStatus(PaymentStatus.PENDING);
+        reservation.setPaymentConfirmedAt(null);
+        reservation.setStatus("PENDING_VERIFICATION");
+        reservation.setAmountIsGroupTotal(groupTotal);
+        return reservation;
+    }
+
+    private void assertIncome(String amount) {
+        var billing = panel.execute();
+        assertThat(billing.ingresoHoy()).isEqualByComparingTo(amount);
+        assertThat(billing.ingresoMes()).isEqualByComparingTo(amount);
     }
 
     @Test void issuedInvoiceExcludesLegacySpecialGroupEvenWithoutUpdatedFlags() {

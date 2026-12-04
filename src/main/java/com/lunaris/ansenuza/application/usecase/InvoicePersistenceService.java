@@ -44,19 +44,22 @@ public class InvoicePersistenceService {
             throw new DomainValidationException(
                     "La factura solo puede registrarse después de confirmar el pago de todos los tramos.");
         }
-        Reservation primary = group.stream().filter(r -> data.reservationId().equals(r.getId()))
+        Reservation selected = group.stream().filter(r -> data.reservationId().equals(r.getId()))
                 .findFirst().orElseThrow();
+        Reservation primary = BookingInvoiceAmount.primaryReservation(group, selected);
         if (primary.isBillingPaymentPartial()) {
             throw new DomainValidationException("La reserva tiene saldo pendiente.");
         }
         if (BookingInvoiceAmount.billableAmount(primary, group).compareTo(data.amount()) != 0) {
             throw new DomainValidationException("El monto a facturar cambió durante la emisión. Volvé a intentar.");
         }
+        BookingInvoiceAmount.requireMatchingApproval(data.amount(), group);
         Invoice invoice = invoiceRepository.findByReservationIdForUpdate(data.reservationId())
                 .orElseGet(Invoice::new);
         boolean newInvoice = invoice.getId() == null;
         if (newInvoice) {
             invoice.setReservationId(data.reservationId());
+            invoice.setReservation(selected);
         }
         if (invoice.getInvoiceNumber() == null) {
             invoice.setInvoiceNumber(data.invoiceNumber());
@@ -95,6 +98,9 @@ public class InvoicePersistenceService {
         }
         if (BookingInvoiceAmount.total(active).signum() <= 0) {
             throw new DomainValidationException("No se emiten facturas fiscales para reservas bonificadas al 100%.");
+        }
+        if (!partial && active.stream().allMatch(Reservation::isPaymentValidatedForBilling)) {
+            BookingInvoiceAmount.requireMatchingApproval(amount, active);
         }
         primary.setBillingAmount(amount);
         primary.setBillingPaymentPartial(partial);

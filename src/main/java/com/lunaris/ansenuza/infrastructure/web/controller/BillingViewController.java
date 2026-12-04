@@ -91,6 +91,7 @@ public class BillingViewController {
     @PostMapping("/emitir/{reservationId}")
     public String emitir(@PathVariable UUID reservationId,
             @RequestParam("pdf") MultipartFile pdf,
+            @RequestParam BigDecimal montoPdf,
             @RequestParam(required = false) String periodo,
             RedirectAttributes redirectAttributes) {
         try {
@@ -98,7 +99,7 @@ public class BillingViewController {
                 redirectAttributes.addFlashAttribute("error", "Tenés que adjuntar el PDF de la factura.");
                 return redirectToPanel(periodo, redirectAttributes);
             }
-            Invoice invoice = issueInvoiceUseCase.issue(reservationId, pdf.getBytes());
+            Invoice invoice = issueInvoiceUseCase.issue(reservationId, pdf.getBytes(), montoPdf);
             if (Boolean.TRUE.equals(invoice.getSentViaWhatsapp())) {
                 redirectAttributes.addFlashAttribute("ok",
                         "Factura " + invoice.getInvoiceNumber() + " emitida y enviada por WhatsApp.");

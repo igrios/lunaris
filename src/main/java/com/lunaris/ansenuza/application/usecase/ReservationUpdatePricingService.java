@@ -143,6 +143,9 @@ public class ReservationUpdatePricingService {
             if (applied.signum() == 0) continue;
             leg.setRecognizedPaidAmount(current.add(applied));
             leg.setPaymentVerified(current.add(applied).compareTo(net) == 0);
+            if (Boolean.TRUE.equals(leg.getPaymentVerified())) {
+                leg.setApprovedPaymentAmount(net);
+            }
             leg.synchronizePaymentAndBilling();
             additional = additional.subtract(applied);
         }

@@ -549,8 +549,11 @@
             fetch(`/api/agenda/confirmar-pago/${reservationId}`, {
                 method: 'POST'
             })
-                .then(response => {
-                    if (!response.ok) throw new Error();
+                .then(async response => {
+                    if (!response.ok) {
+                        const error = await response.json().catch(() => ({}));
+                        throw new Error(error.message || "No se pudo verificar el pago.");
+                    }
                     return response.json();
                 })
                 .then(result => {
@@ -577,7 +580,7 @@
                 })
                 .catch(error => {
                     console.error(error);
-                    alert("No se pudo verificar el pago.");
+                    alert(error.message);
                 });
         }
 

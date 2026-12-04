@@ -138,6 +138,9 @@ public class Reservation {
     @Column(name = "invoice_issued", nullable = false)
     private boolean invoiceIssued;
 
+    @Column(name = "approved_payment_amount", precision = 19, scale = 2)
+    private BigDecimal approvedPaymentAmount;
+
     @Column(name = "billing_amount", precision = 14, scale = 2)
     private BigDecimal billingAmount;
 
