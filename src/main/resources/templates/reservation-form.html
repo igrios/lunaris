@@ -355,6 +355,11 @@
                             <textarea id="promoNotes" name="notes" maxlength="500" rows="3"
                                       class="form-control" th:text="${promoInput?.notes}"></textarea>
                         </div>
+                        <div class="col-md-6">
+                            <label for="promoBenefitReason" class="form-label">Motivo del beneficio</label>
+                            <input id="promoBenefitReason" name="benefitReason" class="form-control" maxlength="120"
+                                   th:value="${promoInput?.benefitReason}" placeholder="Concurso, Promo 2x1 o Pago parcial">
+                        </div>
                     </fieldset>
 
                     <fieldset id="reservationTripFields" th:hidden="${initialPromo == true}" th:disabled="${initialPromo == true}">
@@ -378,6 +383,13 @@
                                 <option value="" disabled th:selected="${reservation?.destination == null}">Cargando pueblos...</option>
                             </select>
                         </div>
+                    </div>
+                    <div id="specialWhatsAppField" class="form-check mb-3 d-none">
+                        <input type="hidden" name="_specialWhatsappAllowed" value="on">
+                        <input type="checkbox" class="form-check-input" id="specialWhatsappAllowed"
+                               name="specialWhatsappAllowed" value="true"
+                               th:checked="${manualEdit == null || manualEdit.primary.specialWhatsappAllowed}">
+                        <label class="form-check-label" for="specialWhatsappAllowed">Enviar avisos del viaje y factura por WhatsApp</label>
                     </div>
                     <div id="specialTripFields" class="row g-3 mb-3 d-none">
                         <div class="col-md-6">
@@ -886,6 +898,7 @@
             cuilInput.required = promoMode;
             if (promoMode) ocultarSaldoPasajero();
             document.getElementById('specialTripFields').classList.toggle('d-none', !special);
+            document.getElementById('specialWhatsAppField').classList.toggle('d-none', !special);
             document.getElementById('specialTripStatus').classList.toggle('d-none', !special || promoMode || isPromoRedemption);
             document.getElementById('specialPriceField').classList.toggle('d-none', !special);
             [orig, dest].forEach(input => {
@@ -968,6 +981,7 @@
                 passengerCount: Number(fields.get('passengerCount')),
                 customPrice: fields.get('customPrice'),
                 customPriceIsTotal: true,
+                specialWhatsappAllowed: document.getElementById('specialWhatsappAllowed').checked,
                 departureSchedule: fields.get('departureSchedule'),
                 roundTrip,
                 returnDate: scheduledReturn ? fields.get('returnDate') : null,

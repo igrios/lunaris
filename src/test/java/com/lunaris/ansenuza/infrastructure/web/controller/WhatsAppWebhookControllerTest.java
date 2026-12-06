@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.lunaris.ansenuza.application.conversation.ConversationOrchestrator;
 import com.lunaris.ansenuza.application.conversation.IncomingMessage;
+import com.lunaris.ansenuza.application.conversation.WhatsAppDeliveryStatus;
 import com.lunaris.ansenuza.application.port.ChatbotTelemetryPort;
 import com.lunaris.ansenuza.application.telemetry.ChatbotEventType;
 import com.lunaris.ansenuza.application.telemetry.ChatbotInteraction;
@@ -24,6 +25,7 @@ import com.lunaris.ansenuza.infrastructure.whatsapp.WhatsAppWebhookParser;
 import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
 import java.util.Map;
+import java.util.List;
 import java.util.UUID;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -74,6 +76,7 @@ class WhatsAppWebhookControllerTest {
         ReflectionTestUtils.setField(controller, "verifyToken", "test-verify-token");
         ReflectionTestUtils.setField(controller, "appSecret", SECRET);
         ReflectionTestUtils.setField(controller, "environment", new MockEnvironment());
+        when(parser.parse(anyMap())).thenReturn(new WhatsAppWebhookParser.Batch(List.of(), List.of()));
     }
 
     @Test
@@ -144,15 +147,15 @@ class WhatsAppWebhookControllerTest {
     @NullAndEmptySource
     @ValueSource(strings = {"   "})
     void discardsMessagesWithoutIdentifier(String id) throws Exception {
-        when(parser.parse(anyMap())).thenReturn(new IncomingMessage(
-                id, PHONE, IncomingMessage.MessageType.TEXT, "hola", null, null, null));
+        when(parser.parse(anyMap())).thenReturn(batch(new IncomingMessage(
+                id, PHONE, IncomingMessage.MessageType.TEXT, "hola", null, null, null)));
         mvc.perform(signed(BODY)).andExpect(status().isOk());
         verifyNoInteractions(inbox, dispatcher, telemetry, orchestrator, receipts);
     }
 
     @Test
     void acknowledgesDuplicateWithoutDispatching() throws Exception {
-        when(parser.parse(anyMap())).thenReturn(message(IncomingMessage.MessageType.TEXT, "hola", null));
+        when(parser.parse(anyMap())).thenReturn(batch(message(IncomingMessage.MessageType.TEXT, "hola", null)));
         when(inbox.claim(MESSAGE_ID)).thenReturn(false);
         mvc.perform(signed(BODY)).andExpect(status().isOk());
         verify(inbox).claim(MESSAGE_ID);
@@ -207,7 +210,7 @@ class WhatsAppWebhookControllerTest {
 
     @Test
     void inboxFailureIsAcknowledgedWithoutDispatching() throws Exception {
-        when(parser.parse(anyMap())).thenReturn(message(IncomingMessage.MessageType.TEXT, "hola", null));
+        when(parser.parse(anyMap())).thenReturn(batch(message(IncomingMessage.MessageType.TEXT, "hola", null)));
         when(inbox.claim(MESSAGE_ID)).thenThrow(new IllegalStateException("Inbox unavailable"));
         mvc.perform(signed(BODY)).andExpect(status().isOk());
         verifyNoInteractions(dispatcher, orchestrator, receipts);
@@ -215,7 +218,7 @@ class WhatsAppWebhookControllerTest {
 
     @Test
     void dispatcherFailureIsAcknowledged() throws Exception {
-        when(parser.parse(anyMap())).thenReturn(message(IncomingMessage.MessageType.TEXT, "hola", null));
+        when(parser.parse(anyMap())).thenReturn(batch(message(IncomingMessage.MessageType.TEXT, "hola", null)));
         when(inbox.claim(MESSAGE_ID)).thenReturn(true);
         doThrow(new IllegalStateException("Dispatcher unavailable")).when(dispatcher).dispatch(eq(PHONE), any());
         mvc.perform(signed(BODY)).andExpect(status().isOk());
@@ -233,9 +236,34 @@ class WhatsAppWebhookControllerTest {
         assertDoesNotThrow(controller::validateProductionConfiguration);
     }
 
+    @Test
+    void dispatchesRemainingMessagesAndPublishesEachDeliveryUpdateSeparately() throws Exception {
+        var broken = message(IncomingMessage.MessageType.TEXT, "hola", null);
+        var next = new IncomingMessage("wamid.next", PHONE, IncomingMessage.MessageType.TEXT,
+                "siguiente", null, null, null);
+        var delivered = new WhatsAppDeliveryStatus("wamid.next", "delivered", PHONE, null, List.of());
+        var read = new WhatsAppDeliveryStatus("wamid.next", "read", PHONE, null, List.of());
+        when(parser.parse(anyMap())).thenReturn(new WhatsAppWebhookParser.Batch(
+                List.of(broken, next), List.of(delivered, read)));
+        when(inbox.claim(MESSAGE_ID)).thenThrow(new IllegalStateException("Fallo aislado"));
+        when(inbox.claim("wamid.next")).thenReturn(true);
+
+        mvc.perform(signed(BODY)).andExpect(status().isOk());
+
+        verify(inbox).claim(MESSAGE_ID);
+        verify(inbox).claim("wamid.next");
+        verifyNoMoreInteractions(inbox);
+        verify(dispatcher).dispatch(eq(PHONE), any(Runnable.class));
+        assertEquals(List.of(delivered, read), events.stream(WhatsAppDeliveryStatus.class).toList());
+    }
+
+    private WhatsAppWebhookParser.Batch batch(IncomingMessage message) {
+        return new WhatsAppWebhookParser.Batch(List.of(message), List.of());
+    }
+
     private ChatbotInteraction prepareDispatch(IncomingMessage message) {
         ChatbotInteraction interaction = new ChatbotInteraction(telemetry, UUID.randomUUID(), MESSAGE_ID);
-        when(parser.parse(anyMap())).thenReturn(message);
+        when(parser.parse(anyMap())).thenReturn(batch(message));
         when(inbox.claim(MESSAGE_ID)).thenReturn(true);
         when(telemetry.begin(PHONE, MESSAGE_ID, false)).thenReturn(interaction);
         doAnswer(invocation -> {

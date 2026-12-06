@@ -22,7 +22,7 @@ public record PanelReservationEdit(
         @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate returnDate,
         String returnTime, String returnPreference,
         PricingMode pricingMode, BigDecimal agreedAmount,
-        @PositiveOrZero @Digits(integer = 8, fraction = 2) BigDecimal paidAmount) {
+        @PositiveOrZero @Digits(integer = 8, fraction = 2) BigDecimal paidAmount, Boolean specialWhatsappAllowed) {
 
     public PanelReservationEdit {
         if (departureSchedule != null && departureSchedule.isBlank()) departureSchedule = null;

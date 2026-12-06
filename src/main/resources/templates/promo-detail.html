@@ -16,9 +16,14 @@
             <h1 class="h3" th:text="${promo.number}"></h1>
             <dl class="row">
                 <dt class="col-sm-4">Estado</dt><dd class="col-sm-8" th:text="${promo.status}"></dd>
-                <dt class="col-sm-4">Pasajero</dt><dd class="col-sm-8" th:text="${promo.passengerName}"></dd>
+                <dt class="col-sm-4">Titular original</dt><dd class="col-sm-8" th:text="${promo.passengerName}"></dd>
                 <dt class="col-sm-4">Teléfono</dt><dd class="col-sm-8" th:text="${promo.phone}"></dd>
                 <dt class="col-sm-4">DNI/CUIL</dt><dd class="col-sm-8" th:text="${promo.cuil}"></dd>
+                <dt class="col-sm-4" th:if="${promo.benefitReason}">Motivo del beneficio</dt>
+                <dd class="col-sm-8" th:if="${promo.benefitReason}" th:text="${promo.benefitReason}"></dd>
+                <dt class="col-sm-4" th:if="${!promo.transfers.empty}">Beneficiario actual</dt>
+                <dd class="col-sm-8" th:if="${!promo.transfers.empty}" th:with="person=${promo.beneficiary}"
+                    th:text="|${person.firstName()} ${person.lastName()} · ${person.phone()}|"></dd>
                 <dt class="col-sm-4">Monto abonado</dt>
                 <dd class="col-sm-8" th:text="|$${#numbers.formatDecimal(promo.paidAmount, 1, 'POINT', 2, 'COMMA')}|"></dd>
                 <dt class="col-sm-4">Fecha de carga</dt>
@@ -46,6 +51,24 @@
                     </form>
                 </div>
             </div>
+            <details class="border-top py-3" th:if="${promo.status.name() == 'DISPONIBLE'}">
+                <summary>Transferir promo</summary>
+                <form class="row g-2 mt-2" method="post"
+                      th:action="@{/reservations/promos/{number}/transfer(number=${promo.number})}">
+                    <label class="col-md-6 form-label">Nombre<input class="form-control" name="firstName" maxlength="100" required></label>
+                    <label class="col-md-6 form-label">Apellido<input class="form-control" name="lastName" maxlength="100" required></label>
+                    <label class="col-md-6 form-label">Teléfono<input class="form-control" name="phone" type="tel" required></label>
+                    <label class="col-md-6 form-label">DNI/CUIL<input class="form-control" name="cuil" maxlength="20" required></label>
+                    <div class="col-12"><button type="submit" class="btn btn-outline-primary">Asignar beneficiario</button></div>
+                </form>
+            </details>
+            <details class="border-top py-3" th:if="${!promo.transfers.empty}">
+                <summary>Historial de transferencias</summary>
+                <ul class="mt-2">
+                    <li th:each="transfer : ${promo.transfers}"
+                        th:text="|${#temporals.format(transfer.transferredAt(), 'dd/MM/yyyy HH:mm')} · ${transfer.firstName()} ${transfer.lastName()} · ${transfer.actor()}|"></li>
+                </ul>
+            </details>
             <div th:if="${linkedReservation}" class="border-top pt-3">
                 <a th:href="@{/agenda/view-detalle(date=${linkedReservation.travelDate},schedule=${linkedReservation.departureSchedule},direction=${linkedReservation.routeDirection == 'VUELTA' ? 'RETURN' : 'OUTBOUND'})}"
                    class="btn btn-outline-primary" th:text="|Ver en agenda · ${linkedReservation.reservationCode}|"></a>

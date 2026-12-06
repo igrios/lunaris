@@ -18,6 +18,9 @@ import com.lunaris.ansenuza.domain.model.service.AirportTripDetector;
 import com.lunaris.ansenuza.domain.model.service.PromotionService;
 import com.lunaris.ansenuza.domain.model.service.ReservationService;
 import com.lunaris.ansenuza.domain.model.service.SameDayBookingPolicy;
+import com.lunaris.ansenuza.domain.model.service.ReturnCapacityPolicy;
+import com.lunaris.ansenuza.domain.model.service.TripRouteCalculatorService;
+import com.lunaris.ansenuza.shared.ArgentinaTime;
 import com.lunaris.ansenuza.domain.repository.PassengerRepository;
 import com.lunaris.ansenuza.infrastructure.web.dto.reservation.CreateReservationRequest;
 import com.lunaris.ansenuza.shared.PhoneUtils;
@@ -62,20 +65,35 @@ public class CreateReservationUseCase {
 
     @Transactional(isolation = Isolation.SERIALIZABLE)
     public Reservation execute(CreateReservationRequest request, String paymentReceiptUrl) {
-        validate(request);
-        String departureSchedule = resolveSchedule(request.departureSchedule(), request.notes());
+        return execute(request, paymentReceiptUrl, null,
+                request == null ? 1 : passengerCount(request.companionNames()));
+    }
+
+    @Transactional(isolation = Isolation.SERIALIZABLE)
+    public Reservation executeWithSeatCount(CreateReservationRequest request, Passenger passenger) {
+        if (request.passengerCount() == null) {
+            throw new DomainValidationException("Indicá la cantidad de pasajeros.");
+        }
+        return execute(request, null, passenger, request.passengerCount());
+    }
+
+    private Reservation execute(CreateReservationRequest request, String paymentReceiptUrl,
+            Passenger existingPassenger, int seatCount) {
+        validate(request, seatCount);
+        String departureSchedule = existingPassenger == null
+                ? resolveSchedule(request.departureSchedule(), request.notes())
+                : validateV2Schedule(request);
         sameDayBookingPolicy.validate(request.travelDate(), departureSchedule);
 
-        Passenger passenger = resolvePassenger(request);
-
-        // 🌟 Lógica del desplegable de asientos (Captura directa)
-        int safePassengerCount = passengerCount(request.companionNames());
-        long occupiedSeats = pricingAndScheduleService.countReservedSeats(
-                request.travelDate(), departureSchedule);
-        if (occupiedSeats + safePassengerCount > tripCapacity) {
-            throw new SeatCapacityExceededException(
-                    "No hay asientos suficientes para el turno seleccionado. Disponibles: "
-                            + Math.max(0, tripCapacity - occupiedSeats) + ".");
+        Passenger passenger = existingPassenger == null ? resolvePassenger(request) : existingPassenger;
+        if (existingPassenger == null || !TripRouteCalculatorService.isCordoba(request.pickupLocality())) {
+            long occupiedSeats = pricingAndScheduleService.countReservedSeats(
+                    request.travelDate(), departureSchedule);
+            if (occupiedSeats + seatCount > tripCapacity) {
+                throw new SeatCapacityExceededException(
+                        "No hay asientos suficientes para el turno seleccionado. Disponibles: "
+                                + Math.max(0, tripCapacity - occupiedSeats) + ".");
+            }
         }
         // Las entradas públicas nunca pueden autoverificar un pago desde el payload.
         Boolean safePaymentVerified = false;
@@ -86,10 +104,14 @@ public class CreateReservationUseCase {
         // Centralizamos la cotización en el servicio de pricing para no duplicar reglas.
         TripType tripType = resolveTripType(request);
         boolean pairedTrip = tripType != TripType.ONE_WAY;
-        BigDecimal computedAmount = airportTrip
-                ? BigDecimal.ZERO
-                : pricingAndScheduleService.calculateTripPrice(
-                        effectivePickupLocality(request), pairedTrip, safePassengerCount);
+        BigDecimal computedAmount = BigDecimal.ZERO;
+        if (!airportTrip) {
+            computedAmount = existingPassenger == null
+                    ? pricingAndScheduleService.calculateTripPrice(
+                            effectivePickupLocality(request), pairedTrip, seatCount)
+                    : pricingAndScheduleService.calculateReservationAmount(
+                            effectivePickupLocality(request), effectiveDestination(request), pairedTrip, seatCount);
+        }
         BigDecimal discountAmount = BigDecimal.ZERO;
         Promotion promotion = null;
         if (!airportTrip && request.promotionCode() != null && !request.promotionCode().isBlank()) {
@@ -112,7 +134,7 @@ public class CreateReservationUseCase {
                         ? request.returnDate() : null)
                 .flexibleReturnTime(Boolean.TRUE.equals(request.isFlexibleReturnTime()))
                 .returnTimePreference(request.returnTimePreference())
-                .passengerCount(safePassengerCount)
+                .passengerCount(seatCount)
                 .companionNames(request.companionNames())
                 .paymentVerified(safePaymentVerified)
                 .requiresInvoice(true)
@@ -167,7 +189,7 @@ public class CreateReservationUseCase {
                 .count();
     }
 
-    private void validate(CreateReservationRequest request) {
+    private void validate(CreateReservationRequest request, int seatCount) {
         if (request == null || request.travelDate() == null) {
             throw new DomainValidationException("Pasajero y fecha de viaje son obligatorios.");
         }
@@ -199,8 +221,29 @@ public class CreateReservationUseCase {
         if (request.departureSchedule() == null || request.departureSchedule().isBlank()) {
             throw new DomainValidationException("El horario de salida es obligatorio.");
         }
-        if (passengerCount(request.companionNames()) > 4) {
+        if (seatCount < 1 || seatCount > 4) {
             throw new DomainValidationException("La cantidad de pasajeros debe estar entre 1 y 4.");
+        }
+    }
+
+    private String validateV2Schedule(CreateReservationRequest request) {
+        if (request.travelDate().isBefore(ArgentinaTime.today())) {
+            throw new DomainValidationException("La fecha de viaje debe estar vigente.");
+        }
+        if (request.pickupLocality() == null || request.pickupLocality().isBlank()
+                || request.destination() == null || request.destination().isBlank()) {
+            throw new DomainValidationException("Origen y destino son obligatorios.");
+        }
+        var schedules = TripRouteCalculatorService.isCordoba(request.pickupLocality())
+                ? ScheduleService.RETURN_SCHEDULES
+                : pricingAndScheduleService.departureSchedules();
+        try {
+            String requested = ReturnCapacityPolicy.normalizeSchedule(request.departureSchedule());
+            return schedules.stream()
+                    .filter(schedule -> requested.equals(ReturnCapacityPolicy.normalizeSchedule(schedule)))
+                    .findFirst().orElseThrow(() -> new DomainValidationException("El horario de salida no está habilitado."));
+        } catch (java.time.format.DateTimeParseException exception) {
+            throw new DomainValidationException("El horario de salida no es válido.");
         }
     }
 

@@ -24,6 +24,13 @@
         Esta reserva admite correcciones operativas. Se conservan el estado, los importes y los documentos asociados.
     </p>
     <form method="post" th:action="@{/reservas-panel/{id}/editar(id=${state.selected.id})}" class="card card-body shadow-sm">
+        <div class="mb-3" th:if="${state.primary.specialTrip}">
+            <label class="form-label" for="specialWhatsappAllowed">WhatsApp del viajero</label>
+            <select class="form-select" id="specialWhatsappAllowed" name="specialWhatsappAllowed">
+                <option value="true" th:selected="${state.primary.specialWhatsappAllowed}">Permitir avisos y factura</option>
+                <option value="false" th:selected="${!state.primary.specialWhatsappAllowed}">Bloquear avisos y factura</option>
+            </select>
+        </div>
         <input type="hidden" name="expectedRevision" th:value="${state.revision}">
         <input type="hidden" name="operationId" th:value="${operationId}">
         <fieldset class="mb-4">
@@ -105,7 +112,7 @@
             </fieldset>
             <fieldset class="mb-4 border-top pt-3">
                 <legend class="h5">Montos y pagos</legend>
-                <p class="text-muted small" th:text="|Total actual: $${#numbers.formatDecimal(state.total, 1, 'POINT', 2, 'COMMA')} · Cobrado: $${#numbers.formatDecimal(state.paidAmount, 1, 'POINT', 2, 'COMMA')}|"></p>
+                <p class="text-muted small" th:text="|Total actual: $${#numbers.formatDecimal(state.total, 1, 'POINT', 2, 'COMMA')} · Cobrado: $${#numbers.formatDecimal(state.paidAmount, 1, 'POINT', 2, 'COMMA')} · Saldo: $${#numbers.formatDecimal(state.pendingAmount(), 1, 'POINT', 2, 'COMMA')}|"></p>
                 <div class="row g-3">
                     <label class="col-md-6">Tarifa
                         <select id="pricingMode" name="pricingMode" class="form-select">

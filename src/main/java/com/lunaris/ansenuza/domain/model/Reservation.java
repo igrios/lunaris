@@ -89,11 +89,27 @@ public class Reservation {
     private BigDecimal recognizedPaidAmount;
 
     public BigDecimal recognizedPayment() {
-        if (Boolean.TRUE.equals(paymentVerified) || paymentStatus == PaymentStatus.PAID) {
+        if (hasVerifiedPayment()) {
             return (amount == null ? BigDecimal.ZERO : amount)
                     .add(extraAmount == null ? BigDecimal.ZERO : extraAmount);
         }
         return recognizedPaidAmount == null ? BigDecimal.ZERO : recognizedPaidAmount;
+    }
+
+    public BigDecimal pendingPayment() {
+        return (amount == null ? BigDecimal.ZERO : amount)
+                .add(extraAmount == null ? BigDecimal.ZERO : extraAmount)
+                .subtract(recognizedPayment()).max(BigDecimal.ZERO);
+    }
+
+    /** Importe externo de un tramo. Si el precio es grupal, requiere distribuirse entre los tramos. */
+    public BigDecimal recognizedPaymentForRefund() {
+        return approvedPaymentAmount != null && hasVerifiedPayment()
+                ? approvedPaymentAmount : recognizedPayment();
+    }
+
+    public boolean hasVerifiedPayment() {
+        return Boolean.TRUE.equals(paymentVerified) || paymentStatus == PaymentStatus.PAID;
     }
 
     /** true únicamente cuando amount contiene el total del grupo repetido en cada tramo. */
@@ -129,6 +145,14 @@ public class Reservation {
 
     @Column(name = "custom_price_is_total", nullable = false)
     private boolean customPriceIsTotal;
+
+    @Column(name = "special_whatsapp_allowed", nullable = false)
+    @Builder.Default
+    private boolean specialWhatsappAllowed = true;
+
+    public boolean permitsTripWhatsApp() {
+        return !isSpecialTrip() || specialWhatsappAllowed;
+    }
 
     @Builder.Default
     @Enumerated(EnumType.STRING)

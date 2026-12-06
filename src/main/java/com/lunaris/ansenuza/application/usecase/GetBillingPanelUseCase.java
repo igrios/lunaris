@@ -119,6 +119,8 @@ public class GetBillingPanelUseCase {
             route += " (Ida y Vuelta)";
         }
         boolean verified = legs.stream().allMatch(Reservation::isPaymentValidatedForBilling);
+        var pending = ReservationUpdatePricingService.pending(legs);
+        var recognized = BookingInvoiceAmount.total(legs).subtract(pending).max(java.math.BigDecimal.ZERO);
         return new PendingInvoiceRow(
                 primary.getId(),
                 code,
@@ -131,7 +133,8 @@ public class GetBillingPanelUseCase {
                 route,
                 verified,
                 primary.isBillingPaymentPartial(),
-                verified ? BookingInvoiceAmount.approvedAmount(legs) : null
+                verified ? BookingInvoiceAmount.approvedAmount(legs) : null,
+                recognized, pending
         );
     }
 

@@ -28,6 +28,7 @@ public class ManualReservationOptions {
     @DecimalMin(value = "0", inclusive = false)
     private BigDecimal customPrice;
     private boolean customPriceIsTotal;
+    private Boolean specialWhatsappAllowed;
     @NotNull
     private PaymentStatus paymentStatus =
             PaymentStatus.PENDING;

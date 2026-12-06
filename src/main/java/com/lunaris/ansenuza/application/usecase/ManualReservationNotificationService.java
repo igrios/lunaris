@@ -97,6 +97,7 @@ public class ManualReservationNotificationService {
                     leg.setManualNotificationWaitingReply(false);
                 }
             }
+            if (!target.permitsTripWhatsApp()) return target.getId();
             if (resend) target.setManualInvoiceDeliveredUrl(null);
             if (!url.equals(target.getManualInvoiceDeliveredUrl())) target.setManualNotificationPending(true);
             return target.getId();
@@ -112,7 +113,7 @@ public class ManualReservationNotificationService {
                 var locked = reservations.findAllByIdForUpdate(List.of(id));
                 if (locked.isEmpty()) return null;
                 Reservation r = locked.getFirst();
-                if (!r.isManualNotificationPending()) return null;
+                if (!r.permitsTripWhatsApp() || !r.isManualNotificationPending()) return null;
                 if (r.isManualNotificationWaitingReply() && !replying) return null;
                 var now = com.lunaris.ansenuza.shared.ArgentinaTime.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
                 if (r.getManualNotificationAttemptAt() != null
@@ -164,6 +165,7 @@ public class ManualReservationNotificationService {
 
     private void sendInvoiceOrComplete(Reservation reservation) {
         var current = transaction.execute(status -> reservations.findById(reservation.getId())
+                .filter(Reservation::permitsTripWhatsApp)
                 .map(r -> new InvoiceDelivery(r.getInvoiceUrl(), r.isPaymentValidatedForBilling(), r.getManualInvoiceDeliveredUrl()))
                 .orElse(null));
         if (current == null) return;

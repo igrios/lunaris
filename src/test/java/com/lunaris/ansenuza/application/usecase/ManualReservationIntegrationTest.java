@@ -118,6 +118,22 @@ class ManualReservationIntegrationTest {
     }
 
     @Test
+    void mutedSpecialCanBeInvoicedWithoutSendingTripDetailsOrPdf() {
+        var input = specialBooking();
+        input.setSpecialWhatsappAllowed(false);
+        input.setPaymentVerified(true);
+        var saved = manual.execute(input, null).getFirst();
+        commit();
+
+        var invoice = invoicing.issue(saved.getId(), new byte[] {37, 80, 68, 70});
+        assertThat(invoice.getSentViaWhatsapp()).isFalse();
+        var stored = reservations.findById(saved.getId()).orElseThrow();
+        assertThat(stored.isInvoiceIssued()).isTrue();
+        assertThat(stored.getInvoiceUrl()).isNotBlank();
+        verifyNoInteractions(messaging);
+    }
+
+    @Test
     void specialBookingUsesFreeRouteAndTotalPriceWithoutRegularCapacityOrFiscalDocument() {
         Reservation input = specialBooking();
         chats.saveAndFlush(ChatMessage.builder().phoneNumber(input.getPassenger().getPhone())
@@ -360,6 +376,24 @@ class ManualReservationIntegrationTest {
         manual.execute(edit, "19:00");
         assertThat(audit.count()).isEqualTo(auditCount);
         assertThat(reservations.count()).isEqualTo(count);
+    }
+
+    @Test
+    void correctingInternalNotesKeepsThePreviousWhatsAppConfirmation() {
+        var input = specialBooking();
+        var saved = manual.execute(input, null).getFirst();
+        var sentAt = com.lunaris.ansenuza.shared.ArgentinaTime.now().minusHours(1)
+                .truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+        saved.setManualConfirmationSentAt(sentAt);
+        saved.setManualNotificationPending(false);
+        reservations.saveAndFlush(saved);
+
+        var edit = saved.toBuilder().notes("Corrección de oficina").build();
+        var updated = manual.execute(edit, null).getFirst();
+
+        assertThat(updated.getNotes()).isEqualTo("Corrección de oficina");
+        assertThat(updated.isManualNotificationPending()).isFalse();
+        assertThat(updated.getManualConfirmationSentAt()).isEqualTo(sentAt);
     }
 
     @Test

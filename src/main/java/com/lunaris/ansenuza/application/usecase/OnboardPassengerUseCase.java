@@ -347,6 +347,7 @@ public class OnboardPassengerUseCase {
     }
 
     private void notifyNext(Reservation onboard, Reservation next) {
+        if (!next.permitsTripWhatsApp()) return;
         if (next.getPassenger() == null || next.getPassenger().getPhone() == null
                 || next.getPassenger().getPhone().isBlank()) {
             return;
@@ -357,6 +358,7 @@ public class OnboardPassengerUseCase {
                 List.of(
                         textOrDefault(next.getPassenger().getFirstName(), "Pasajero"),
                         textOrDefault(onboard.getDriver().getFullName(), "Chofer")));
+        if (next.isSpecialTrip()) return; // El template cubre el aviso sin depender de una ventana activa.
         messaging.sendText(
                 next.getPassenger().getPhone(),
                 "¡Hola " + next.getPassenger().getFirstName()

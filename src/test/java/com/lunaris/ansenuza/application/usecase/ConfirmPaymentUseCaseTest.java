@@ -166,6 +166,55 @@ class ConfirmPaymentUseCaseTest {
                         && event.getDescription().contains("Diferencia")));
     }
 
+    @Test
+    void manualApprovalRequiresReceiptUnderTheGroupLock() {
+        UUID id = UUID.randomUUID();
+        var outbound = reservation(id, "MANUAL-IDA", null, false);
+        var inbound = reservation(UUID.randomUUID(), "MANUAL-VUELTA", null, false);
+        var repository = mock(ReservationRepository.class);
+        var promotions = mock(PromotionService.class);
+        when(repository.findBillingGroupCodeById(id)).thenReturn(Optional.of("MANUAL"));
+        when(repository.findReservationGroupForUpdate("MANUAL")).thenReturn(List.of(outbound, inbound));
+
+        org.junit.jupiter.api.Assertions.assertThrows(
+                com.lunaris.ansenuza.domain.exception.DomainValidationException.class,
+                () -> newUseCase(repository, promotions).executeManual(id, "operadora"));
+
+        verify(repository, never()).saveAll(List.of(outbound, inbound));
+        org.mockito.Mockito.verifyNoInteractions(promotions);
+        assertEquals(false, outbound.getPaymentVerified());
+    }
+
+    @Test
+    void manualApprovalUsesGroupEvidenceAndRecordsOperatorAndApprovedAmount() {
+        UUID id = UUID.randomUUID();
+        var outbound = reservation(id, "MANUAL-IDA", null, false);
+        var inbound = reservation(UUID.randomUUID(), "MANUAL-VUELTA", null, false);
+        outbound.setPaymentReceiptUrl("https://example.test/comprobante.jpg");
+        outbound.setAmount(new BigDecimal("10000"));
+        inbound.setAmount(new BigDecimal("10000"));
+        outbound.setAmountIsGroupTotal(true);
+        inbound.setAmountIsGroupTotal(true);
+        var repository = mock(ReservationRepository.class);
+        var events = mock(com.lunaris.ansenuza.domain.repository.ReservationEventRepository.class);
+        when(repository.findBillingGroupCodeById(inbound.getId())).thenReturn(Optional.of("MANUAL"));
+        when(repository.findReservationGroupForUpdate("MANUAL")).thenReturn(List.of(outbound, inbound));
+        var useCase = new ConfirmPaymentUseCase(repository, mock(PromotionService.class),
+                mock(WaitingListRepository.class), mock(ConversationSessionRepository.class), events);
+
+        useCase.executeManual(inbound.getId(), "operadora");
+
+        for (var leg : List.of(outbound, inbound)) {
+            assertTrue(leg.getPaymentVerified());
+            assertEquals(com.lunaris.ansenuza.domain.model.PaymentStatus.PAID, leg.getPaymentStatus());
+            assertEquals("CONFIRMED", leg.getStatus());
+        }
+        assertEquals(0, new BigDecimal("10000").compareTo(outbound.getApprovedPaymentAmount()
+                .add(inbound.getApprovedPaymentAmount())));
+        verify(events, org.mockito.Mockito.times(2)).save(org.mockito.ArgumentMatchers.argThat(event ->
+                "operadora".equals(event.getTriggeredBy()) && event.getDescription().contains("manualmente")));
+    }
+
     private ConfirmPaymentUseCase newUseCase(
             ReservationRepository repository, PromotionService promotionService) {
         return new ConfirmPaymentUseCase(

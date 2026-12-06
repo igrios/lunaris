@@ -19,6 +19,11 @@ public class CreateManualReservationUseCase {
 
     @Transactional
     public List<Reservation> execute(Reservation reservation, String returnSchedule) {
+        return execute(reservation, returnSchedule, true);
+    }
+
+    @Transactional
+    public List<Reservation> execute(Reservation reservation, String returnSchedule, boolean permissionSubmitted) {
         Passenger input = reservation.getPassenger();
         if (input == null || input.getFirstName() == null || input.getFirstName().isBlank()
                 || input.getLastName() == null || input.getLastName().isBlank()) {
@@ -36,6 +41,6 @@ public class CreateManualReservationUseCase {
         reservation.setPassenger(passengers.saveAndFlush(passenger));
         return reservation.getId() == null
                 ? reservations.saveManualReservationFlow(reservation, returnSchedule)
-                : reservations.updateManualReservationFlow(reservation, returnSchedule);
+                : reservations.updateManualReservationFlow(reservation, returnSchedule, permissionSubmitted);
     }
 }

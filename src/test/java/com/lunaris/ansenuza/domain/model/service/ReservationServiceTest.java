@@ -439,7 +439,7 @@ class ReservationServiceTest {
         Reservation returnLeg = paidLeg(passenger, "ARR-COR-001-VUELTA", groupCode);
         Reservation splitReturn = paidLeg(passenger, "VTA-BLK-f4ad-030", groupCode);
         when(reservations.findByIdForUpdate(outbound.getId())).thenReturn(Optional.of(outbound));
-        when(reservations.findByBookingGroupCodeForUpdate(groupCode))
+        when(reservations.findReservationGroupForUpdate(groupCode))
                 .thenReturn(List.of(outbound, returnLeg, splitReturn));
 
         service.cancelReservation(outbound.getId(), "BOT_WHATSAPP");
@@ -462,7 +462,7 @@ class ReservationServiceTest {
         Reservation outbound = paidLeg(passenger, groupCode + "-IDA", groupCode);
         Reservation returnLeg = paidLeg(passenger, groupCode + "-VUELTA", groupCode);
         when(reservations.findByIdForUpdate(returnLeg.getId())).thenReturn(Optional.of(returnLeg));
-        when(reservations.findByBookingGroupCodeForUpdate(groupCode))
+        when(reservations.findReservationGroupForUpdate(groupCode))
                 .thenReturn(List.of(outbound, returnLeg));
 
         service.cancelReservation(returnLeg.getId(), "ADMIN_PANEL");
@@ -474,6 +474,100 @@ class ReservationServiceTest {
         assertEquals(new BigDecimal("278000.00"), passenger.getCurrentBalance());
         verify(reservations).saveAndFlush(returnLeg);
         verify(reservations).saveAndFlush(outbound);
+    }
+
+    @Test
+    void creditsLegacyGroupBaseOnlyOnceIncludingEachLegExtraAndUsedBalance() {
+        var reservations = mock(ReservationRepository.class);
+        var passengers = mock(PassengerRepository.class);
+        var service = new ReservationService(reservations, mock(ReservationEventRepository.class),
+                passengers, mock(OnboardPassengerUseCase.class));
+        var passenger = Passenger.builder().currentBalance(new BigDecimal("50.00")).build();
+        var outbound = paidLeg(passenger, "LEGACY-IDA", "LEGACY");
+        var back = paidLeg(passenger, "LEGACY-VUELTA", "LEGACY");
+        outbound.setAmountIsGroupTotal(true);
+        back.setAmountIsGroupTotal(true);
+        outbound.setExtraAmount(new BigDecimal("100.00"));
+        back.setExtraAmount(new BigDecimal("200.00"));
+        outbound.setUsedBalance(new BigDecimal("300.00"));
+        back.setUsedBalance(new BigDecimal("400.00"));
+        when(reservations.findByIdForUpdate(back.getId())).thenReturn(Optional.of(back));
+        when(reservations.findReservationGroupForUpdate("LEGACY")).thenReturn(List.of(outbound, back));
+
+        assertEquals(new BigDecimal("140000.00"), service.cancelReservation(back.getId(), "PASSENGER").creditedAmount());
+        assertEquals(new BigDecimal("140050.00"), passenger.getCurrentBalance());
+        assertEquals("CANCELLED", outbound.getStatus());
+        assertEquals("CANCELLED", back.getStatus());
+        assertEquals(BigDecimal.ZERO, service.cancelReservation(back.getId(), "PASSENGER").creditedAmount());
+        verify(passengers).saveAndFlush(passenger);
+    }
+
+    @Test
+    void usesApprovedContributionForEachLegWhenPricesArePerLeg() {
+        var reservations = mock(ReservationRepository.class);
+        var service = new ReservationService(reservations, mock(ReservationEventRepository.class),
+                mock(PassengerRepository.class), mock(OnboardPassengerUseCase.class));
+        var passenger = Passenger.builder().build();
+        var outbound = paidLeg(passenger, "SPLIT-IDA", "SPLIT");
+        var back = paidLeg(passenger, "SPLIT-VUELTA", "SPLIT");
+        outbound.setApprovedPaymentAmount(new BigDecimal("50000.50"));
+        back.setApprovedPaymentAmount(BigDecimal.ZERO);
+        when(reservations.findByIdForUpdate(outbound.getId())).thenReturn(Optional.of(outbound));
+        when(reservations.findReservationGroupForUpdate("SPLIT")).thenReturn(List.of(outbound, back));
+
+        assertEquals(new BigDecimal("50000.50"), service.cancelReservation(outbound.getId(), "PASSENGER").creditedAmount());
+    }
+
+    @Test
+    void creditsUnusedReturnSeatsFromGroupApprovalAfterOutboundWasConsumed() {
+        var reservations = mock(ReservationRepository.class);
+        var pricing = mock(PricingAndScheduleService.class);
+        var service = new ReservationService(reservations, mock(ReservationEventRepository.class),
+                mock(PassengerRepository.class), mock(OnboardPassengerUseCase.class), null, pricing);
+        var passenger = Passenger.builder().build();
+        var outbound = paidLeg(passenger, "GROUP-IDA", "GROUP");
+        var back = paidLeg(passenger, "GROUP-VUELTA", "GROUP");
+        outbound.setAmountIsGroupTotal(true);
+        back.setAmountIsGroupTotal(true);
+        outbound.setApprovedPaymentAmount(new BigDecimal("120000.00"));
+        outbound.setTravelDate(com.lunaris.ansenuza.shared.ArgentinaTime.today().minusDays(1));
+        outbound.setPassengerCount(3);
+        back.setApprovedPaymentAmount(new BigDecimal("3000.00"));
+        back.setPassengerCount(3);
+        back.setReturnedPassengerCount(1);
+        when(pricing.calculateOneWaySurcharge(3)).thenReturn(new BigDecimal("1000.00"));
+        when(reservations.findByIdForUpdate(back.getId())).thenReturn(Optional.of(back));
+        when(reservations.findReservationGroupForUpdate("GROUP")).thenReturn(List.of(outbound, back));
+
+        assertEquals(new BigDecimal("41000.00"), service.cancelReservation(back.getId(), "PASSENGER").creditedAmount());
+        assertEquals("CONFIRMED", outbound.getStatus());
+        assertEquals(new BigDecimal("41000.00"), passenger.getCurrentBalance());
+    }
+
+    @Test
+    void successiveSeatAndGroupCancellationsNeverCreditMoreThanGroupApproval() {
+        var reservations = mock(ReservationRepository.class);
+        var service = new ReservationService(reservations, mock(ReservationEventRepository.class),
+                mock(PassengerRepository.class), mock(OnboardPassengerUseCase.class));
+        var passenger = Passenger.builder().build();
+        var outbound = paidLeg(passenger, "SEATS-IDA", "SEATS");
+        var back = paidLeg(passenger, "SEATS-VUELTA", "SEATS");
+        outbound.setAmountIsGroupTotal(true);
+        back.setAmountIsGroupTotal(true);
+        outbound.setApprovedPaymentAmount(new BigDecimal("120001.01"));
+        back.setApprovedPaymentAmount(BigDecimal.ZERO);
+        back.setPassengerCount(3);
+        when(reservations.findByIdForUpdate(back.getId())).thenReturn(Optional.of(back));
+        when(reservations.findReservationGroupForUpdate("SEATS")).thenReturn(List.of(outbound, back));
+
+        service.cancelOneUnusedReturnSeat(back.getId(), "ADMIN_PANEL");
+        assertEquals(new BigDecimal("20000.17"), passenger.getCurrentBalance());
+        assertEquals(new BigDecimal("40000.33"), back.getApprovedPaymentAmount());
+        assertEquals(false, back.isAmountIsGroupTotal());
+
+        service.cancelReservation(back.getId(), "ADMIN_PANEL");
+
+        assertEquals(new BigDecimal("120001.01"), passenger.getCurrentBalance());
     }
 
     private Reservation paidLeg(Passenger passenger, String code, String groupCode) {
@@ -543,8 +637,8 @@ class ReservationServiceTest {
                 .paymentVerified(true).status("CONFIRMED")
                 .reservationCode("SAN-COR-014-VUELTA").build();
         when(reservations.findByIdForUpdate(outboundId)).thenReturn(Optional.of(outbound));
-        when(reservations.findByReservationCode("SAN-COR-014-VUELTA"))
-                .thenReturn(Optional.of(returnLeg));
+        when(reservations.findReservationGroupForUpdate("SAN-COR-014"))
+                .thenReturn(List.of(outbound, returnLeg));
 
         service.cancelReservation(outboundId, "PASSENGER");
 
@@ -573,8 +667,8 @@ class ReservationServiceTest {
                 .paymentVerified(true).status("CONFIRMED")
                 .reservationCode("SAN-COR-099-VUELTA").build();
         when(reservations.findByIdForUpdate(outboundId)).thenReturn(Optional.of(outbound));
-        when(reservations.findByReservationCode("SAN-COR-099-VUELTA"))
-                .thenReturn(Optional.of(returnLeg));
+        when(reservations.findReservationGroupForUpdate("SAN-COR-099"))
+                .thenReturn(List.of(outbound, returnLeg));
         when(pricing.calculateOneWaySurcharge(2)).thenReturn(new BigDecimal("16000.00"));
 
         ReservationService.CancellationResult result =

@@ -40,6 +40,37 @@ import com.lunaris.ansenuza.infrastructure.web.dto.reservation.CreateReservation
     class CreateReservationUseCaseTest {                                                                                                                  
 
         @Test
+        void explicitSeatCountIsRecheckedUnderTheCanonicalCapacityLock() {
+            var passengerRepository = mock(PassengerRepository.class);
+            var reservations = mock(ReservationRepository.class);
+            var pricing = mock(PricingAndScheduleService.class);
+            var locks = mock(com.lunaris.ansenuza.domain.repository.CapacityLockRepository.class);
+            var passenger = Passenger.builder().id(UUID.randomUUID()).build();
+            var date = LocalDate.of(2090, 1, 1);
+            var command = new CreateReservationRequest(passenger.getId(), date, "Morteros", "Mitre 123",
+                    "Córdoba", false, null, false, "08:00", 2, null, ReservationSource.WEB);
+            String key = date + "|08:00|OUTBOUND";
+            when(pricing.departureSchedules()).thenReturn(List.of("03:00 AM", "08:00 AM"));
+            when(pricing.calculateReservationAmount("Morteros", "Córdoba", false, 2))
+                    .thenReturn(new BigDecimal("10000"));
+            when(locks.findForUpdate(key)).thenReturn(mock(com.lunaris.ansenuza.domain.model.CapacityLock.class));
+            when(reservations.countReservedSeats(date, "08:00 AM")).thenReturn(18L);
+            var domain = new ReservationService(reservations, mock(ReservationEventRepository.class),
+                    passengerRepository, mock(OnboardPassengerUseCase.class), locks, pricing);
+            var useCase = new CreateReservationUseCase(domain, passengerRepository, pricing,
+                    mock(SameDayBookingPolicy.class));
+
+            org.junit.jupiter.api.Assertions.assertThrows(
+                    com.lunaris.ansenuza.domain.exception.SeatCapacityExceededException.class,
+                    () -> useCase.executeWithSeatCount(command, passenger));
+
+            var order = inOrder(locks, reservations);
+            order.verify(locks).findForUpdate(key);
+            order.verify(reservations).countReservedSeats(date, "08:00 AM");
+            verify(reservations, never()).save(any());
+        }
+
+        @Test
         void createsPassengerFromFullNameAndMapsOriginAliasForFareCalculation() throws Exception {
             PassengerRepository passengerRepository = mock(PassengerRepository.class);
             ReservationRepository reservationRepository = mock(ReservationRepository.class);

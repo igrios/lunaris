@@ -58,8 +58,9 @@ public final class BookingInvoiceAmount {
 
     /** Fija el importe al aprobar y guarda la base compartida en un solo tramo. */
     public static String recordApproval(Reservation primary, List<Reservation> legs) {
-        if (primary.isBillingPaymentPartial()
-                && legs.stream().anyMatch(leg -> !leg.isPaymentValidatedForBilling())) {
+        boolean hasUnverifiedLeg = legs.stream().anyMatch(leg -> !leg.isPaymentValidatedForBilling());
+        boolean hasRecordedDeposit = legs.stream().anyMatch(leg -> leg.recognizedPayment().signum() > 0);
+        if (hasUnverifiedLeg && (primary.isBillingPaymentPartial() || hasRecordedDeposit)) {
             throw new DomainValidationException(
                     "El grupo tiene saldo pendiente. Registrá el pago completo antes de aprobarlo.");
         }

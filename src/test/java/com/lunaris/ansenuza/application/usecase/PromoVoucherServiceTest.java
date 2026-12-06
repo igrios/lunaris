@@ -1,7 +1,9 @@
 package com.lunaris.ansenuza.application.usecase;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -19,8 +21,10 @@ import org.junit.jupiter.api.Test;
 class PromoVoucherServiceTest {
     private final PromoVoucherRepository vouchers = mock(PromoVoucherRepository.class);
     private final CreateManualReservationUseCase manual = mock(CreateManualReservationUseCase.class);
+    private final org.springframework.context.ApplicationEventPublisher events =
+            mock(org.springframework.context.ApplicationEventPublisher.class);
     private final PromoVoucherService service = new PromoVoucherService(vouchers, manual,
-            mock(LocalityRepository.class), mock(ScheduleService.class), mock(ReservationRepository.class));
+            mock(LocalityRepository.class), mock(ScheduleService.class), mock(ReservationRepository.class), events);
 
     @Test
     void rejectsInvalidAmountsAndReceiptUrlsBeforeAllocatingNumber() {
@@ -40,6 +44,31 @@ class PromoVoucherServiceTest {
         assertThatThrownBy(() -> service.redeem(promo.getNumber(), new Reservation(), null))
                 .isInstanceOf(DomainValidationException.class).hasMessageContaining("ya no está disponible");
         verifyNoInteractions(manual);
+    }
+
+    @Test
+    void transfersOnceAndPreservesOriginalHolderAndAudit() {
+        var promo = PromoVoucher.builder().number("LUN-PROMO-000001")
+                .firstName("Ana").lastName("Pérez").phone("5493511234567").cuil("12345678")
+                .benefitReason("Concurso").paidAmount(new BigDecimal("100")).build();
+        when(vouchers.findByNumberForUpdate(promo.getNumber())).thenReturn(Optional.of(promo));
+        var input = new PromoVoucherService.TransferRequest("Eva", "Sosa", "3511234568", "23456789");
+
+        service.transfer(promo.getNumber(), input, "operador");
+        service.transfer(promo.getNumber(), input, "operador");
+
+        assertThat(promo.getFirstName()).isEqualTo("Ana");
+        assertThat(promo.getBeneficiary().firstName()).isEqualTo("Eva");
+        assertThat(promo.getTransfers()).singleElement().satisfies(row -> {
+            assertThat(row.actor()).isEqualTo("operador");
+            assertThat(row.transferredAt()).isNotNull();
+        });
+        verify(events).publishEvent(new PromoVoucherService.Assigned(promo.getNumber(),
+                "543511234568", "Eva", "Concurso", new BigDecimal("100")));
+
+        promo.cancel();
+        assertThatThrownBy(() -> service.transfer(promo.getNumber(), input, "operador"))
+                .isInstanceOf(DomainValidationException.class);
     }
 
     private Registration input(String amount, String receipt) {

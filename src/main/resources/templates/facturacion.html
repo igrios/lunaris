@@ -134,6 +134,8 @@
                                 <td class="text-end">
                                     <div class="fw-semibold"
                                          th:text="${'$' + #numbers.formatDecimal(row.amount, 1, 'POINT', 2, 'COMMA')}">$0,00</div>
+                                    <small class="d-block" th:if="${row.pendingAmount.signum() > 0 and row.recognizedAmount.signum() > 0}"
+                                           th:text="|Abonado: $${#numbers.formatDecimal(row.recognizedAmount, 1, 'POINT', 2, 'COMMA')} · Saldo: $${#numbers.formatDecimal(row.pendingAmount, 1, 'POINT', 2, 'COMMA')}|"></small>
                                     <span th:if="${row.paymentPartial}" class="badge bg-warning text-dark">Saldo pendiente</span>
                                     <span th:if="${row.paymentVerified and !row.paymentPartial and !row.hasAmountMismatch()}"
                                           class="badge bg-success">Listo para facturar</span>

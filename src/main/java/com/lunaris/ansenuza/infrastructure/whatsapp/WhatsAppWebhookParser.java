@@ -1,32 +1,49 @@
- package com.lunaris.ansenuza.infrastructure.whatsapp;
+package com.lunaris.ansenuza.infrastructure.whatsapp;
 
+import java.time.DateTimeException;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import org.springframework.stereotype.Component;
 import com.lunaris.ansenuza.application.conversation.IncomingMessage;
 import com.lunaris.ansenuza.application.conversation.IncomingMessage.MessageType;
-import lombok.extern.slf4j.Slf4j;
+import com.lunaris.ansenuza.application.conversation.WhatsAppDeliveryStatus;
 
-/**
- * Traduce el payload crudo del webhook de WhatsApp Cloud API a un {@link IncomingMessage}
- * agnóstico. Aísla el formato propietario de Meta dentro de la capa de infraestructura.
- */
+/** Traduce el lote de Meta a mensajes entrantes y estados de envíos salientes. */
 @Component
-@Slf4j
 public class WhatsAppWebhookParser {
 
-    /**
-     * @return el mensaje entrante, o {@code null} si el payload no contiene un mensaje procesable
-     *         (eventos de status, payloads vacíos, etc.).
-     */
-    public IncomingMessage parse(Map<String, Object> payload) {
-        Map<?, ?> entry = firstMap(payload == null ? null : payload.get("entry"));
-        Map<?, ?> change = firstMap(entry == null ? null : entry.get("changes"));
-        Map<?, ?> value = mapValue(change == null ? null : change.get("value"));
-        Map<?, ?> message = firstMap(value == null ? null : value.get("messages"));
-        if (message == null) {
-            return null;
+    public record Batch(List<IncomingMessage> messages, List<WhatsAppDeliveryStatus> statuses) {
+        public Batch {
+            messages = List.copyOf(messages);
+            statuses = List.copyOf(statuses);
         }
+    }
 
+    public Batch parse(Map<String, Object> payload) {
+        List<IncomingMessage> messages = new ArrayList<>();
+        List<WhatsAppDeliveryStatus> statuses = new ArrayList<>();
+        if (payload == null) return new Batch(messages, statuses);
+
+        for (Map<?, ?> entry : maps(payload.get("entry"))) {
+            for (Map<?, ?> change : maps(entry.get("changes"))) {
+                Map<?, ?> value = mapValue(change.get("value"));
+                if (value == null) continue;
+                for (Map<?, ?> node : maps(value.get("messages"))) {
+                    IncomingMessage message = parseMessage(node);
+                    if (message != null) messages.add(message);
+                }
+                for (Map<?, ?> node : maps(value.get("statuses"))) {
+                    WhatsAppDeliveryStatus status = parseStatus(node);
+                    if (status != null) statuses.add(status);
+                }
+            }
+        }
+        return new Batch(messages, statuses);
+    }
+
+    private IncomingMessage parseMessage(Map<?, ?> message) {
         String from = normalizeWhatsAppNumber(stringValue(message.get("from")));
         String type = stringValue(message.get("type"));
         String messageId = stringValue(message.get("id"));
@@ -75,17 +92,34 @@ public class WhatsAppWebhookParser {
                     body = interactiveReplyId(interactive, "list_reply");
                 }
             }
-            log.info(
-                    "[WhatsApp Webhook] Interactive response parsed. from={}, type={}, payload={}",
-                    from, interactive != null ? interactive.get("type") : null, body);
-            if (body == null || body.isBlank()) {
-                log.warn("[WhatsApp Webhook] Respuesta interactiva descartada: falta un ID válido.");
-                return null;
-            }
+            if (body == null || body.isBlank()) return null;
             return new IncomingMessage(messageId, from, MessageType.INTERACTIVE, body, null, null, null);
         }
 
         return new IncomingMessage(messageId, from, MessageType.OTHER, null, null, null, null);
+    }
+
+    private WhatsAppDeliveryStatus parseStatus(Map<?, ?> node) {
+        String messageId = stringValue(node.get("id"));
+        String status = stringValue(node.get("status"));
+        if (messageId == null || messageId.isBlank() || status == null || status.isBlank()) return null;
+
+        List<Integer> errorCodes = new ArrayList<>();
+        for (Map<?, ?> error : maps(node.get("errors"))) {
+            if (error.get("code") instanceof Number code) errorCodes.add(code.intValue());
+        }
+        return new WhatsAppDeliveryStatus(messageId, status,
+                normalizeWhatsAppNumber(stringValue(node.get("recipient_id"))),
+                parseTimestamp(stringValue(node.get("timestamp"))), errorCodes);
+    }
+
+    private Instant parseTimestamp(String timestamp) {
+        if (timestamp == null) return null;
+        try {
+            return Instant.ofEpochSecond(Long.parseLong(timestamp));
+        } catch (NumberFormatException | DateTimeException exception) {
+            return null;
+        }
     }
 
     private String normalizeWhatsAppNumber(String phone) {
@@ -108,9 +142,13 @@ public class WhatsAppWebhookParser {
         return id instanceof String value ? value : null;
     }
 
-    private Map<?, ?> firstMap(Object value) {
-        if (!(value instanceof java.util.List<?> values) || values.isEmpty()) return null;
-        return mapValue(values.getFirst());
+    private List<Map<?, ?>> maps(Object value) {
+        if (!(value instanceof List<?> values)) return List.of();
+        List<Map<?, ?>> result = new ArrayList<>();
+        for (Object element : values) {
+            if (element instanceof Map<?, ?> map) result.add(map);
+        }
+        return result;
     }
 
     private Map<?, ?> mapValue(Object value) {

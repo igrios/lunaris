@@ -42,7 +42,13 @@ public class UpdateReservationUseCase {
 
     public record PanelState(Reservation selected, Reservation primary, List<Reservation> returns,
             int revision, boolean operationalOnly, boolean showDirectSchedule,
-            BigDecimal total, BigDecimal paidAmount, List<String> localities) {}
+            BigDecimal total, BigDecimal paidAmount, List<String> localities) {
+        public BigDecimal pendingAmount() {
+            return java.util.stream.Stream.concat(java.util.stream.Stream.of(primary), returns.stream())
+                    .filter(ReservationUpdateCapacityService::active)
+                    .map(Reservation::pendingPayment).reduce(BigDecimal.ZERO, BigDecimal::add);
+        }
+    }
 
     public PanelState getPanelState(UUID reservationId) {
         LockedGroup group = lockGroup(reservationId);
@@ -165,6 +171,15 @@ public class UpdateReservationUseCase {
                         action == ReturnAction.ADD || action == ReturnAction.REMOVE)
                 : manualReturnPrice(proposed, added);
         if (edit != null && edit.paidAmount() != null) price = pricing.recordPayment(proposed, edit.paidAmount(), price);
+        if (edit != null && edit.specialWhatsappAllowed() != null && proposedPrimary.isSpecialTrip()) {
+            for (Reservation leg : proposed) {
+                if (leg.isSpecialTrip()) leg.setSpecialWhatsappAllowed(edit.specialWhatsappAllowed());
+                if (!leg.permitsTripWhatsApp()) {
+                    leg.setManualNotificationPending(false);
+                    leg.setManualNotificationWaitingReply(false);
+                }
+            }
+        }
         String oldFingerprint = fingerprint(before);
         String plannedFingerprint = fingerprint(proposed);
         boolean changed = !oldFingerprint.equals(plannedFingerprint);
@@ -657,6 +672,7 @@ public class UpdateReservationUseCase {
                 r.getRoundTrip(), r.getTripType(), r.getReturnDate(), r.isFlexibleReturnTime(), r.getReturnTimePreference(),
                 r.getTravelStatus(), r.getStatus(), r.getReturnedPassengerCount(), r.getTripCategory(),
                 r.getOriginCustom(), r.getDestinationCustom(), r.getCustomPrice(), r.isCustomPriceIsTotal(),
+                r.isSpecialWhatsappAllowed(),
                 r.getAmount(), r.isAmountIsGroupTotal(), r.getExtraAmount(), r.getDiscountAmount(), r.getUsedBalance(),
                 r.getPromotionId(), r.getPromotionCode(), r.getPromotionDiscountPercentage(), r.getPaymentVerified(),
                 r.getPaymentStatus(), r.getRecognizedPaidAmount(), r.getRequiresInvoice(), r.isInvoiceIssued(), r.getInvoiceUrl(),

@@ -28,6 +28,18 @@ class BookingInvoiceAmountTest {
         assertThat(BookingInvoiceAmount.primaryReservation(List.of(returning, outbound), returning)).isSameAs(outbound);
     }
 
+    @Test void blocksFullApprovalWhenOnlyADepositWasRecorded() {
+        var reservation = leg("10000", false);
+        reservation.setRecognizedPaidAmount(new BigDecimal("4000"));
+        assertThatThrownBy(() -> BookingInvoiceAmount.recordApproval(reservation, List.of(reservation)))
+                .isInstanceOf(DomainValidationException.class).hasMessageContaining("saldo pendiente");
+        assertThat(reservation.getApprovedPaymentAmount()).isNull();
+
+        reservation.setPaymentVerified(true);
+        BookingInvoiceAmount.recordApproval(reservation, List.of(reservation));
+        assertThat(reservation.getApprovedPaymentAmount()).isEqualByComparingTo("10000");
+    }
+
     private Reservation leg(String amount, boolean groupTotal) {
         return Reservation.builder().amount(new BigDecimal(amount)).amountIsGroupTotal(groupTotal).build();
     }

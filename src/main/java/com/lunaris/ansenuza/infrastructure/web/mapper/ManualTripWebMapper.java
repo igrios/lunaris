@@ -18,6 +18,9 @@ public final class ManualTripWebMapper {
         reservation.setDestinationCustom(options.getDestinationCustom());
         reservation.setCustomPrice(options.getCustomPrice());
         reservation.setCustomPriceIsTotal(options.isCustomPriceIsTotal());
+        if (options.getSpecialWhatsappAllowed() != null) {
+            reservation.setSpecialWhatsappAllowed(options.getSpecialWhatsappAllowed());
+        }
         reservation.setPaymentStatus(options.getPaymentStatus());
         reservation.setAmount(options.getAmount());
         reservation.setExtraAmount(options.getExtraAmount());

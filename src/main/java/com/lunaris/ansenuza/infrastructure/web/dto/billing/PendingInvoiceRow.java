@@ -17,7 +17,9 @@ public record PendingInvoiceRow(
         String route,
         boolean paymentVerified,
         boolean paymentPartial,
-        BigDecimal approvedAmount
+        BigDecimal approvedAmount,
+        BigDecimal recognizedAmount,
+        BigDecimal pendingAmount
 ) {
     public boolean hasAmountMismatch() {
         return approvedAmount != null && amount.compareTo(approvedAmount) != 0;

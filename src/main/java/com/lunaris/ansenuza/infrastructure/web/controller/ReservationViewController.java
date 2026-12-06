@@ -392,7 +392,11 @@ public String updateFromPanel(
                     new com.lunaris.ansenuza.infrastructure.web.dto.reservation.ScheduleOpenReturnRequest(
                             travelDate, departureSchedule, returnCustomTime, returnScheduleDescription, cantidadVuelven),
                     pickupAddress, assignedDriver);
-            sendOpenReturnConfirmation(scheduledReturn);
+            if (scheduledReturn.isSpecialTrip()) {
+                reservationService.queueSpecialReturnNotice(scheduledReturn);
+            } else {
+                sendOpenReturnConfirmation(scheduledReturn);
+            }
             if (travelStatus != null) {
                 Reservation travelStatusUpdate = new Reservation();
                 travelStatusUpdate.setTravelStatus(travelStatus);
@@ -456,6 +460,7 @@ public String updateFromPanel(
     }
 
     private void sendOpenReturnConfirmation(Reservation reservation) {
+        if (!reservation.permitsTripWhatsApp()) return;
         Passenger passenger = reservation.getPassenger();
         if (passenger == null || passenger.getPhone() == null || passenger.getPhone().isBlank()) {
             return;

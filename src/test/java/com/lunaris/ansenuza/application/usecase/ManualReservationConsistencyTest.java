@@ -32,9 +32,9 @@ class ManualReservationConsistencyTest {
                 .requiresInvoice(false).build();
         when(passengers.findFirstByPhone(anyString())).thenReturn(Optional.of(passenger));
         when(passengers.saveAndFlush(passenger)).thenReturn(passenger);
-        when(reservations.updateManualReservationFlow(input, null)).thenReturn(List.of(input));
+        when(reservations.updateManualReservationFlow(input, null, true)).thenReturn(List.of(input));
         new CreateManualReservationUseCase(passengers, reservations).execute(input, null);
-        verify(reservations).updateManualReservationFlow(input, null);
+        verify(reservations).updateManualReservationFlow(input, null, true);
         verify(reservations, never()).saveManualReservationFlow(any(), any());
         assertThat(input.getTripCategory()).isEqualTo(TripCategory.REGULAR);
         assertThat(input.getPaymentStatus()).isEqualTo(PaymentStatus.PAID);

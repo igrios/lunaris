@@ -81,7 +81,10 @@
                                 <td th:text="${trip.passengerCount}"></td>
                                 <td th:text="${'$' + #numbers.formatDecimal(specialTrip.totalPrice, 1, 'POINT', 2, 'COMMA')}"></td>
                                 <td><span class="badge" th:classappend="${trip.paymentVerified == true ? 'bg-success' : 'bg-warning text-dark'}"
-                                    th:text="${trip.paymentVerified == true ? 'Pagado' : 'Pendiente'}"></span></td>
+                                    th:text="${trip.paymentVerified == true ? 'Pagado' : (trip.recognizedPayment().signum() > 0 ? 'Pago parcial' : 'Pendiente')}"></span>
+                                    <small class="d-block" th:if="${trip.paymentVerified != true and trip.recognizedPayment().signum() > 0}"
+                                           th:text="|Abonado: $${#numbers.formatDecimal(trip.recognizedPayment(), 1, 'POINT', 2, 'COMMA')} · Saldo: $${#numbers.formatDecimal(trip.pendingPayment(), 1, 'POINT', 2, 'COMMA')}|"></small>
+                                </td>
                                 <td th:text="${trip.invoiceIssued ? 'Emitida' : (trip.paymentVerified == true ? 'Habilitada' : 'Pendiente de pago')}"></td>
                                 <td><button th:if="${trip.paymentVerified != true}" class="btn btn-sm btn-success"
                                     type="button" th:attr="onclick=|markSpecialTripAsPaid('${trip.id}', this)|">Registrar pago</button></td>
@@ -364,9 +367,10 @@
                         <strong th:text="'$ ' + ${reservation.discountAmount != null ? reservation.discountAmount : 0}">$ 0</strong>
                     </div>
                     <div class="col-md-3">
-                        Saldo neto:
-                        <strong th:text="'$ ' + ${(reservation.amount != null ? reservation.amount : 0)
-                            + (reservation.extraAmount != null ? reservation.extraAmount : 0)}">$ 0</strong>
+                        Saldo pendiente:
+                        <strong th:text="'$ ' + ${reservation.pendingPayment()}">$ 0</strong>
+                        <small class="d-block" th:if="${reservation.recognizedPayment().signum() > 0}"
+                               th:text="|Abonado: $${#numbers.formatDecimal(reservation.recognizedPayment(), 1, 'POINT', 2, 'COMMA')}|"></small>
                     </div>
                 </div>
 

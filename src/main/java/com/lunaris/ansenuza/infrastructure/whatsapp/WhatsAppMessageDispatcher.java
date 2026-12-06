@@ -28,7 +28,8 @@ public class WhatsAppMessageDispatcher {
                 try {
                     processing.run();
                 } catch (Exception exception) {
-                    log.error("Error asincrónico procesando webhook para {}.", key, exception);
+                    log.error("Error asincrónico procesando un mensaje de WhatsApp ({})",
+                            exception.getClass().getSimpleName());
                 }
             }, executor);
             next.whenCompleteAsync(

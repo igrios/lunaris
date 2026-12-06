@@ -36,26 +36,60 @@ public class PromoVoucherService {
     private final ScheduleService schedules;
     private final ReservationRepository reservations;
 
+    private final org.springframework.context.ApplicationEventPublisher events;
+
     public record Registration(String firstName, String lastName, String phone, String cuil,
-            BigDecimal paidAmount, String receiptUrl, String notes) {}
+            BigDecimal paidAmount, String receiptUrl, String notes, String benefitReason) {
+        public Registration(String firstName, String lastName, String phone, String cuil,
+                BigDecimal paidAmount, String receiptUrl, String notes) {
+            this(firstName, lastName, phone, cuil, paidAmount, receiptUrl, notes, null);
+        }
+    }
+
+    public record TransferRequest(String firstName, String lastName, String phone, String cuil) {}
+    public record Assigned(String number, String phone, String firstName, String reason, BigDecimal amount) {}
 
     @Transactional
     public PromoVoucher register(Registration input) {
         String firstName = required(input.firstName(), "nombre", 100);
         String lastName = required(input.lastName(), "apellido", 100);
         String phone = PhoneUtils.normalizeArgentinePhone(input.phone());
-        String cuil = required(input.cuil(), "DNI/CUIL", 20).replaceAll("[\\s-]", "");
-        if (!cuil.matches("[0-9]{7,8}|[0-9]{11}")) {
-            throw new DomainValidationException("Ingresá un DNI o CUIL válido.");
-        }
+        String cuil = document(input.cuil());
         validateAmount(input.paidAmount());
         String receiptUrl = validateReceipt(input.receiptUrl());
         String notes = optional(input.notes(), "observaciones", 500);
-        return vouchers.save(PromoVoucher.builder()
+        String reason = optional(input.benefitReason(), "motivo del beneficio", 120);
+        PromoVoucher promo = vouchers.save(PromoVoucher.builder()
                 .number("LUN-PROMO-" + String.format(Locale.ROOT, "%06d", vouchers.nextNumber()))
                 .firstName(firstName).lastName(lastName).phone(phone).cuil(cuil)
                 .paidAmount(input.paidAmount()).receiptUrl(receiptUrl).notes(notes)
-                .createdAt(ArgentinaTime.now()).build());
+                .benefitReason(reason).createdAt(ArgentinaTime.now()).build());
+        publishAssignment(promo);
+        return promo;
+    }
+
+    @Transactional
+    public void transfer(String number, TransferRequest request, String actor) {
+        PromoVoucher promo = lockVoucher(number);
+        var recipient = new PromoVoucher.Transfer(
+                required(request.firstName(), "nombre", 100), required(request.lastName(), "apellido", 100),
+                PhoneUtils.normalizeArgentinePhone(request.phone()), document(request.cuil()),
+                required(actor, "operador", 255), ArgentinaTime.now());
+        if (promo.transferTo(recipient)) publishAssignment(promo);
+    }
+
+    private void publishAssignment(PromoVoucher promo) {
+        var recipient = promo.getBeneficiary();
+        events.publishEvent(new Assigned(promo.getNumber(), recipient.phone(), recipient.firstName(),
+                promo.getBenefitReason() == null ? "Promo Lunaris" : promo.getBenefitReason(), promo.getPaidAmount()));
+    }
+
+    private static String document(String raw) {
+        String cuil = required(raw, "DNI/CUIL", 20).replaceAll("[\\s-]", "");
+        if (!cuil.matches("[0-9]{7,8}|[0-9]{11}")) {
+            throw new DomainValidationException("Ingresá un DNI o CUIL válido.");
+        }
+        return cuil;
     }
 
     public PromoVoucher find(String number) {
@@ -91,8 +125,9 @@ public class PromoVoucherService {
             throw new DomainValidationException("El importe total del viaje debe cubrir el monto abonado de la promo.");
         }
 
-        trip.setPassenger(Passenger.builder().firstName(promo.getFirstName()).lastName(promo.getLastName())
-                .phone(promo.getPhone()).cuil(promo.getCuil()).build());
+        var recipient = promo.getBeneficiary();
+        trip.setPassenger(Passenger.builder().firstName(recipient.firstName()).lastName(recipient.lastName())
+                .phone(recipient.phone()).cuil(recipient.cuil()).build());
         trip.setRouteDirection(null);
         trip.setPickupAddress(optional(trip.getPickupAddress(), "dirección de retiro", 255));
         trip.setDiscountAmount(BigDecimal.ZERO);
@@ -171,7 +206,10 @@ public class PromoVoucherService {
             leg.setRecognizedPaidAmount(applied);
             leg.setPaymentReceiptUrl(promo.getReceiptUrl());
             leg.setPaymentVerified(paidInFull);
-            if (paidInFull) leg.setPaymentConfirmedAt(promo.getCreatedAt());
+            if (paidInFull) {
+                leg.setPaymentConfirmedAt(promo.getCreatedAt());
+                leg.setApprovedPaymentAmount(applied);
+            }
             leg.synchronizePaymentAndBilling();
         }
     }

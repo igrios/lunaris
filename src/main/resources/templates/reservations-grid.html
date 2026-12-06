@@ -205,6 +205,8 @@
                 </span>
               </td>
               <td class="pe-4 text-end">
+                <small class="d-block text-muted mb-2" th:if="${r.recognizedPayment().signum() > 0 and r.pendingPayment().signum() > 0}"
+                       th:text="|Abonado: $${#numbers.formatDecimal(r.recognizedPayment(), 1, 'POINT', 2, 'COMMA')} · Saldo: $${#numbers.formatDecimal(r.pendingPayment(), 1, 'POINT', 2, 'COMMA')}|"></small>
                 <div class="d-flex justify-content-end gap-1">
                   <a th:href="@{/reservas-panel/{id}/editar(id=${r.id})}" class="btn btn-outline-primary btn-sm">
                     Editar

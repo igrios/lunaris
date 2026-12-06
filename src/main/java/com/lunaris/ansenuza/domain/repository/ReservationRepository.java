@@ -412,6 +412,7 @@ public interface ReservationRepository extends JpaRepository<Reservation, UUID> 
            WHERE (r.paymentVerified = true
                   OR r.paymentStatus = com.lunaris.ansenuza.domain.model.PaymentStatus.PAID
                   OR UPPER(COALESCE(r.status, '')) = 'CONFIRMED'
+                  OR r.recognizedPaidAmount > 0
                   OR (r.paymentReceiptUrl IS NOT NULL AND TRIM(r.paymentReceiptUrl) <> '' AND r.paymentReceiptUrl <> 'null'))
            AND UPPER(COALESCE(r.status, '')) NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED')
            AND NOT EXISTS (

@@ -95,6 +95,10 @@ public class SecurityConfig {
                         .requestMatchers(
                                 HttpMethod.PATCH, "/api/reservations/*/travel-status")
                         .hasAnyRole(Role.ADMIN.name(), Role.CHOFER.name())
+                        .requestMatchers(HttpMethod.POST, "/api/v2/reservations/*/payment-confirmation")
+                        .hasAnyRole(Role.ADMIN.name(), Role.OPERADOR.name())
+                        .requestMatchers(HttpMethod.POST, "/api/v2/reservations")
+                        .hasAnyRole(Role.ADMIN.name(), Role.OPERADOR.name(), "PASSENGER")
                         .requestMatchers("/api/agenda/**")
                         .hasAnyRole(Role.ADMIN.name(), Role.OPERADOR.name())
                         .anyRequest().authenticated())

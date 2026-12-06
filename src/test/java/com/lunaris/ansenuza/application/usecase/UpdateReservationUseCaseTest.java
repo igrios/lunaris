@@ -545,7 +545,7 @@ class UpdateReservationUseCaseTest {
                 .invoiceNumber("F-1").amount(new BigDecimal("70")).sentViaWhatsapp(false).build());
         assertThatThrownBy(() -> update.editFromPanel(root.getId(), new PanelReservationEdit(
                 0, "panel-locked", null, null, null, null, null, null, null, null,
-                null, null, null, null, null, null, PricingMode.AGREED_TOTAL, new BigDecimal("99"), null),
+                null, null, null, null, null, null, PricingMode.AGREED_TOTAL, new BigDecimal("99"), null, null),
                 "operador.test")).isInstanceOf(DomainValidationException.class)
                 .hasMessageContaining("únicamente correcciones");
         assertThat(reservations.findById(root.getId()).orElseThrow().getAmount()).isEqualByComparingTo("70");

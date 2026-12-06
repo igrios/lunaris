@@ -213,6 +213,7 @@ test('mantiene el precio total cuando cambian pasajeros o se agrega la vuelta', 
 test('envía $83.000 como precio total con ruta libre y pago pendiente al API y abre la agenda de ese día', async () => {
   const page = setup();
   page.fillSpecial();
+  page.get('specialWhatsappAllowed').checked = true;
   assert.equal((await page.submit()).prevented, true);
   assert.equal(page.requests.length, 1);
   const { url, options } = page.requests[0];
@@ -221,11 +222,19 @@ test('envía $83.000 como precio total con ruta libre y pago pendiente al API y 
   assert.deepEqual(JSON.parse(options.body), {
     tripCategory: 'SPECIAL', reservationId: null, firstName: 'Ana', lastName: 'Pérez', phone: '5493511234567', cuil: null,
     travelDate: '2030-01-02', pickupAddress: 'Belgrano 100', originCustom: 'De Suardi', destinationCustom: 'Alta Gracia',
-    passengerCount: 4, customPrice: '83000.00', customPriceIsTotal: true, departureSchedule: '09:30', roundTrip: false,
+    passengerCount: 4, customPrice: '83000.00', customPriceIsTotal: true, specialWhatsappAllowed: true, departureSchedule: '09:30', roundTrip: false,
     returnDate: null, returnDepartureSchedule: null, requiresInvoice: true, companionNames: null,
     notes: null, paymentStatus: 'PENDING', paymentVerified: false, paymentReceiptUrl: null,
   });
   assert.deepEqual(page.navigation, ['/agenda/view-detalle?date=2030-01-02']);
+});
+
+test('un viaje especial puede guardarse con WhatsApp bloqueado', async () => {
+  const page = setup();
+  page.fillSpecial();
+  page.get('specialWhatsappAllowed').checked = false;
+  await page.submit();
+  assert.equal(JSON.parse(page.requests[0].options.body).specialWhatsappAllowed, false);
 });
 
 test('un rechazo de dominio conserva el formulario, muestra el motivo y permite corregirlo', async () => {

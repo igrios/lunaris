@@ -48,6 +48,37 @@ public class PromoVoucher {
     private String receiptUrl;
     @Column(length = 500)
     private String notes;
+    @Column(length = 120)
+    private String benefitReason;
+
+    @jakarta.persistence.ElementCollection(fetch = jakarta.persistence.FetchType.EAGER)
+    @jakarta.persistence.CollectionTable(name = "promo_voucher_transfers",
+            joinColumns = @jakarta.persistence.JoinColumn(name = "voucher_id"))
+    @jakarta.persistence.OrderColumn(name = "transfer_order")
+    private java.util.List<Transfer> transfers = new java.util.ArrayList<>();
+
+    @jakarta.persistence.Embeddable
+    public record Transfer(String firstName, String lastName, String phone, String cuil,
+                           String actor, LocalDateTime transferredAt) {}
+
+    public java.util.List<Transfer> getTransfers() {
+        return java.util.List.copyOf(transfers);
+    }
+
+    public Transfer getBeneficiary() {
+        return transfers.isEmpty() ? new Transfer(firstName, lastName, phone, cuil, null, null) : transfers.getLast();
+    }
+
+    public boolean transferTo(Transfer recipient) {
+        requireAvailable();
+        Transfer previous = getBeneficiary();
+        if (java.util.Objects.equals(previous.firstName(), recipient.firstName())
+                && java.util.Objects.equals(previous.lastName(), recipient.lastName())
+                && java.util.Objects.equals(previous.phone(), recipient.phone())
+                && java.util.Objects.equals(previous.cuil(), recipient.cuil())) return false;
+        transfers.add(recipient);
+        return true;
+    }
     @Column(nullable = false)
     private LocalDateTime createdAt;
     private LocalDateTime redeemedAt;
@@ -56,7 +87,7 @@ public class PromoVoucher {
 
     @Builder
     private PromoVoucher(String number, String firstName, String lastName, String phone, String cuil,
-            BigDecimal paidAmount, String receiptUrl, String notes, LocalDateTime createdAt) {
+            BigDecimal paidAmount, String receiptUrl, String notes, String benefitReason, LocalDateTime createdAt) {
         this.number = number;
         this.firstName = firstName;
         this.lastName = lastName;
@@ -65,6 +96,7 @@ public class PromoVoucher {
         this.paidAmount = paidAmount;
         this.receiptUrl = receiptUrl;
         this.notes = notes;
+        this.benefitReason = benefitReason;
         this.createdAt = createdAt;
         this.status = Status.DISPONIBLE;
     }

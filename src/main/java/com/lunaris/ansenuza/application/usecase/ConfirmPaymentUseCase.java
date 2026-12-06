@@ -55,12 +55,26 @@ public class ConfirmPaymentUseCase {
 
     @Transactional
     public Reservation execute(UUID reservationId) {
+        return execute(reservationId, "OPERATOR", false);
+    }
+
+    @Transactional
+    public Reservation executeManual(UUID reservationId, String operator) {
+        if (operator == null || operator.isBlank()) {
+            throw new DomainValidationException("Identificá al operador que verificó el comprobante.");
+        }
+        return execute(reservationId, operator, true);
+    }
+
+    private Reservation execute(UUID reservationId, String actor, boolean manual) {
         String groupCode = reservationRepository.findBillingGroupCodeById(reservationId).orElse(null);
         List<Reservation> group = groupCode == null ? List.of()
                 : reservationRepository.findReservationGroupForUpdate(groupCode);
         if (group.isEmpty()) {
             group = List.of(reservationRepository.findByIdForUpdate(reservationId)
-                    .orElseThrow(() -> new IllegalArgumentException("Reserva no encontrada: " + reservationId)));
+                    .orElseThrow(() -> manual
+                            ? new com.lunaris.ansenuza.domain.exception.ReservationNotFoundException()
+                            : new IllegalArgumentException("Reserva no encontrada: " + reservationId)));
         }
         Reservation selected = group.stream().filter(reservation -> reservationId.equals(reservation.getId()))
                 .findFirst().orElseThrow(() -> new IllegalStateException(
@@ -70,6 +84,10 @@ public class ConfirmPaymentUseCase {
                     "No se puede aprobar el pago de un tramo cancelado o vencido.");
         }
         group = group.stream().filter(ReservationUpdateCapacityService::active).toList();
+        boolean alreadyApproved = group.stream().allMatch(Reservation::isPaymentValidatedForBilling);
+        if (manual && !alreadyApproved && group.stream().noneMatch(Reservation::hasPaymentReceipt)) {
+            throw new DomainValidationException("El grupo debe tener un comprobante antes de confirmar el pago.");
+        }
         String approval = BookingInvoiceAmount.recordApproval(
                 BookingInvoiceAmount.primaryReservation(group, selected), group);
         String promotionCode = group.stream()
@@ -79,7 +97,7 @@ public class ConfirmPaymentUseCase {
                 .orElse(null);
         String phoneNumber = selected.getPassenger() != null ? selected.getPassenger().getPhone() : null;
 
-        if (group.stream().allMatch(reservation -> Boolean.TRUE.equals(reservation.getPaymentVerified()))) {
+        if (alreadyApproved) {
             group.forEach(Reservation::synchronizePaymentAndBilling);
             // Repara reservas confirmadas por flujos anteriores que no consumieron la promoción.
             promotionService.consumeIfAvailable(promotionCode, phoneNumber);
@@ -102,8 +120,8 @@ public class ConfirmPaymentUseCase {
         if (eventRepository != null) group.forEach(reservation -> eventRepository.save(
                 ReservationEvent.builder().reservationId(reservation.getId())
                         .eventType("PAYMENT_VERIFIED")
-                        .description(approval)
-                        .triggeredBy("OPERATOR").build()));
+                        .description(manual ? "Comprobante verificado manualmente. " + approval : approval)
+                        .triggeredBy(actor).build()));
         completeWaitingListEntries(group, phoneNumber);
         notifyPaymentConfirmation(selected);
         return selected;
@@ -111,7 +129,7 @@ public class ConfirmPaymentUseCase {
 
     private void notifyPaymentConfirmation(Reservation reservation) {
         // El flujo manual tiene su propia confirmación consolidada y su secuencia de entrega del PDF.
-        if (reservation.getSource() == com.lunaris.ansenuza.domain.model.ReservationSource.MANUAL
+        if (reservation.isSpecialTrip() || reservation.getSource() == com.lunaris.ansenuza.domain.model.ReservationSource.MANUAL
                 || reservation.isManualNotificationPending() || reservation.isManualNotificationWaitingReply()
                 || reservation.getManualConfirmationSentAt() != null) return;
         if (messaging == null || reservation.getPassenger() == null

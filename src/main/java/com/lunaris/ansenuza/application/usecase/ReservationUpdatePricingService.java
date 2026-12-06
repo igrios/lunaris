@@ -182,8 +182,7 @@ public class ReservationUpdatePricingService {
     }
 
     public static BigDecimal pending(List<Reservation> legs) {
-        return legs.stream().map(r -> zero(r.getAmount()).add(zero(r.getExtraAmount()))
-                .subtract(r.recognizedPayment()).max(BigDecimal.ZERO))
+        return legs.stream().map(Reservation::pendingPayment)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
     }
 

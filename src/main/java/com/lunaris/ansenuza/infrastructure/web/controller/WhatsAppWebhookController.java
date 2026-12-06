@@ -22,6 +22,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import com.lunaris.ansenuza.application.conversation.ConversationOrchestrator;
 import com.lunaris.ansenuza.application.conversation.IncomingMessage;
+import com.lunaris.ansenuza.application.conversation.WhatsAppDeliveryStatus;
 import com.lunaris.ansenuza.application.usecase.ProcessPaymentReceiptUseCase;
 import com.lunaris.ansenuza.application.usecase.WhatsAppWebhookInboxService;
 import com.lunaris.ansenuza.infrastructure.whatsapp.WhatsAppWebhookParser;
@@ -31,10 +32,8 @@ import lombok.extern.slf4j.Slf4j;
 /**
  * Adaptador de entrada HTTP del webhook de WhatsApp Cloud API.
  *
- * <p>Responsabilidad única: verificar el handshake, parsear el payload crudo a un
- * {@link IncomingMessage} y delegar de forma asíncrona en la capa de aplicación
- * (orquestación conversacional o procesamiento de comprobantes). Toda la lógica de
- * negocio vive fuera de esta clase, respetando la arquitectura hexagonal.
+ * <p>Responsabilidad única: verificar el handshake, parsear el lote crudo, despachar los mensajes
+ * entrantes y publicar los estados de envíos salientes.
  */
 @RestController
 @RequestMapping("/whatsapp")
@@ -127,19 +126,26 @@ public class WhatsAppWebhookController {
         try {
             Map<String, Object> payload = objectMapper.readValue(
                     rawPayload, new TypeReference<>() {});
-            IncomingMessage message = webhookParser.parse(payload);
-            if (message == null) {
-                return ResponseEntity.ok().build();
-            }
-            if (message.messageId() == null || message.messageId().isBlank()) {
-                log.warn("Webhook de WhatsApp descartado porque no contiene messageId.");
-                return ResponseEntity.ok().build();
-            }
-            if (!inboxService.claim(message.messageId())) {
-                log.debug("Webhook de WhatsApp duplicado ignorado: {}", message.messageId());
-                return ResponseEntity.ok().build();
-            }
+            var batch = webhookParser.parse(payload);
+            batch.messages().forEach(this::dispatchMessage);
+            batch.statuses().forEach(this::publishDeliveryStatus);
+        } catch (Exception exception) {
+            log.error("No se pudo interpretar el lote de WhatsApp ({})", exception.getClass().getSimpleName());
+        }
+        return ResponseEntity.ok().build();
+    }
 
+    private void dispatchMessage(IncomingMessage message) {
+        if (message.messageId() == null || message.messageId().isBlank()
+                || message.from() == null || message.from().isBlank()) {
+            log.warn("Mensaje de WhatsApp descartado por identificación incompleta.");
+            return;
+        }
+        try {
+            if (!inboxService.claim(message.messageId())) {
+                log.debug("Mensaje duplicado de WhatsApp ignorado.");
+                return;
+            }
             messageDispatcher.dispatch(message.from(), () -> {
                 events.publishEvent(new com.lunaris.ansenuza.domain.model.PassengerMessageReceived(message.from()));
                 IncomingMessage tracked = message.withTelemetry(
@@ -154,11 +160,16 @@ public class WhatsAppWebhookController {
                             null, com.lunaris.ansenuza.application.telemetry.ChatbotReason.UNSUPPORTED_MESSAGE);
                 }
             });
+        } catch (RuntimeException exception) {
+            log.error("No se pudo despachar un mensaje de WhatsApp ({})", exception.getClass().getSimpleName());
+        }
+    }
 
-            return ResponseEntity.ok().build();
-        } catch (Exception e) {
-            log.error("Error crítico general: ", e);
-            return ResponseEntity.ok().build();
+    private void publishDeliveryStatus(WhatsAppDeliveryStatus status) {
+        try {
+            events.publishEvent(status);
+        } catch (RuntimeException exception) {
+            log.error("No se pudo publicar un estado de WhatsApp ({})", exception.getClass().getSimpleName());
         }
     }
 

@@ -547,6 +547,7 @@ public class AgendaViewController {
 
         try {
             routeReservations.stream()
+                    .filter(Reservation::permitsTripWhatsApp)
                     .filter(reservation -> reservation.getPassenger() != null)
                     .collect(java.util.stream.Collectors.toMap(
                             reservation -> normalizeWhatsAppNumber(

@@ -86,8 +86,10 @@ class PromoVoucherIntegrationTest {
 
     @BeforeAll
     void installPromoMigration() {
+        new JdbcTemplate(dataSource).execute("DROP TABLE promo_voucher_transfers");
         new JdbcTemplate(dataSource).execute("DROP TABLE promo_vouchers");
-        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V141__create_promo_vouchers.sql"))
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V141__create_promo_vouchers.sql"),
+                new ClassPathResource("db/migration/V145__promo_voucher_beneficiaries.sql"))
                 .execute(dataSource);
     }
 
@@ -230,6 +232,26 @@ class PromoVoucherIntegrationTest {
         assertThat(outbound.recognizedPayment().add(inbound.recognizedPayment()))
                 .isEqualByComparingTo(promo.getPaidAmount());
         assertThat(promos.find(promo.getNumber()).getReservationId()).isEqualTo(primary.getId());
+    }
+
+    @Test
+    void transferredVoucherIsRedeemedByTheCurrentBeneficiary() throws Exception {
+        var promo = register("Ana", "3562403777");
+        String detail = LIST + "/" + promo.getNumber();
+        mvc.perform(post(detail + "/transfer").principal(() -> "operador")
+                        .param("firstName", "Eva").param("lastName", "Ríos")
+                        .param("phone", "3562403888").param("cuil", "23456789"))
+                .andExpect(redirectedUrl(detail));
+        mvc.perform(get(detail)).andExpect(status().isOk())
+                .andExpect(content().string(containsString("Beneficiario actual")))
+                .andExpect(content().string(containsString("Eva Ríos")));
+        var stored = promos.find(promo.getNumber());
+        assertThat(stored.getFirstName()).isEqualTo("Ana");
+        assertThat(stored.getTransfers()).hasSize(1);
+        var trip = promos.redeem(promo.getNumber(), specialTrip("25000"), null);
+        assertThat(trip.getPassenger().getFirstName()).isEqualTo("Eva");
+        assertThat(trip.getPassenger().getCuil()).isEqualTo("23456789");
+        assertThat(trip.recognizedPayment()).isEqualByComparingTo("15100.25");
     }
 
     private PromoVoucher register(String firstName, String phone) {

@@ -57,7 +57,7 @@ public class PromoVoucherController {
         PromoVoucher promo = promos.find(number);
         model.addAttribute("promo", promo);
         promos.linkedReservation(promo).ifPresent(reservation -> model.addAttribute("linkedReservation", reservation));
-        model.addAttribute("whatsAppUrl", "https://wa.me/" + promo.getPhone() + "?text="
+        model.addAttribute("whatsAppUrl", "https://wa.me/" + promo.getBeneficiary().phone() + "?text="
                 + URLEncoder.encode(promo.getPassengerMessage(), StandardCharsets.UTF_8).replace("+", "%20"));
         return "promo-detail";
     }
@@ -68,10 +68,10 @@ public class PromoVoucherController {
         promo.requireAvailable();
         var form = (CreateReservationForm) model.getAttribute("reservation");
         if (form == null) form = new CreateReservationForm();
-        form.setFirstName(promo.getFirstName());
-        form.setLastName(promo.getLastName());
-        form.setPhone(promo.getPhone());
-        form.setCuil(promo.getCuil());
+        form.setFirstName(promo.getBeneficiary().firstName());
+        form.setLastName(promo.getBeneficiary().lastName());
+        form.setPhone(promo.getBeneficiary().phone());
+        form.setCuil(promo.getBeneficiary().cuil());
         model.addAttribute("reservation", form);
         model.addAttribute("initialTripCategory", form.getTripCategory().name());
         model.addAttribute("initialTravelDate", form.getTravelDate());
@@ -95,6 +95,20 @@ public class PromoVoucherController {
             }
         }
         redirect.addAttribute("number", number);
+        return "redirect:/reservations/promos/{number}";
+    }
+
+    @PostMapping("/{number}/transfer")
+    public String transfer(@PathVariable String number, @ModelAttribute PromoVoucherService.TransferRequest request,
+            BindingResult binding, java.security.Principal actor, RedirectAttributes redirect) {
+        redirect.addAttribute("number", number);
+        try {
+            requireValidBinding(binding);
+            promos.transfer(number, request, actor.getName());
+            redirect.addFlashAttribute("successMessage", "Beneficiario actualizado.");
+        } catch (DomainValidationException invalid) {
+            redirect.addFlashAttribute("errorMessage", invalid.getMessage());
+        }
         return "redirect:/reservations/promos/{number}";
     }
 

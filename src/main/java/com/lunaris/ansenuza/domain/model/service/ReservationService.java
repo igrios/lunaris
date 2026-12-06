@@ -98,14 +98,15 @@ public class ReservationService {
                 leg.setTravelStatus(Reservation.TravelStatus.SCHEDULED);
             }
         }
-        saved.getFirst().setManualNotificationPending(true);
+        saved.getFirst().setManualNotificationPending(saved.getFirst().permitsTripWhatsApp());
         reservationRepository.saveAllAndFlush(saved);
         notificationEvents.publishEvent(new com.lunaris.ansenuza.domain.model.ManualReservationCreated(saved.getFirst().getId()));
         return saved;
     }
 
     @Transactional
-    public List<Reservation> updateManualReservationFlow(Reservation input, String returnSchedule) {
+    public List<Reservation> updateManualReservationFlow(Reservation input, String returnSchedule,
+            boolean permissionSubmitted) {
         String code = reservationRepository.findBillingGroupCodeById(input.getId()).orElse(null);
         List<Reservation> group = code == null ? List.of(reservationRepository.findByIdForUpdate(input.getId())
                 .orElseThrow(() -> new DomainValidationException("Reserva no encontrada.")))
@@ -130,6 +131,8 @@ public class ReservationService {
             }
         }
         var before = manualSnapshot(group);
+        var beforeNotes = group.stream().map(Reservation::getNotes).toList();
+        boolean previouslyAllowed = primary.permitsTripWhatsApp();
         // Validar capacidad sin contar las butacas del grupo que se está editando.
         var excluded = group.stream().map(Reservation::getId).collect(java.util.stream.Collectors.toSet());
         if (!input.isSpecialTrip()) {
@@ -143,7 +146,15 @@ public class ReservationService {
         }
         BigDecimal outbound = group.size() == 2 ? input.getAmount().divide(BigDecimal.valueOf(2), 2, RoundingMode.HALF_UP) : input.getAmount();
         BigDecimal discount = group.size() == 2 ? input.getDiscountAmount().divide(BigDecimal.valueOf(2), 2, RoundingMode.HALF_UP) : input.getDiscountAmount();
-        boolean paid = group.stream().anyMatch(r -> Boolean.TRUE.equals(r.getPaymentVerified())) || Boolean.TRUE.equals(input.getPaymentVerified());
+        boolean partial = group.stream().anyMatch(r -> !r.hasVerifiedPayment()
+                && r.recognizedPayment().signum() > 0)
+                || group.stream().anyMatch(Reservation::hasVerifiedPayment)
+                && group.stream().anyMatch(r -> !r.hasVerifiedPayment());
+        if (partial && input.getAmount().add(input.getExtraAmount()).compareTo(BookingInvoiceAmount.total(group)) != 0) {
+            throw new DomainValidationException("Para cambiar el precio de un viaje con seña usá el panel de Reservas.");
+        }
+        boolean paid = group.stream().allMatch(Reservation::hasVerifiedPayment)
+                || Boolean.TRUE.equals(input.getPaymentVerified());
         String direction = input.getRouteDirection();
         if (direction == null || direction.isBlank()) direction = routeDirection(input.getPickupLocality(), input.getDestination());
         if (direction == null || direction.isBlank()) direction = "IDA";
@@ -156,6 +167,11 @@ public class ReservationService {
             leg.setDestinationCustom(input.isSpecialTrip() ? (reverse ? input.getOriginCustom() : input.getDestinationCustom()) : null);
             leg.setCustomPrice(input.isSpecialTrip() ? input.getCustomPrice() : null);
             leg.setCustomPriceIsTotal(input.isSpecialTrip() && input.isCustomPriceIsTotal());
+            if (permissionSubmitted) leg.setSpecialWhatsappAllowed(input.isSpecialWhatsappAllowed());
+            if (!leg.permitsTripWhatsApp()) {
+                leg.setManualNotificationPending(false);
+                leg.setManualNotificationWaitingReply(false);
+            }
             leg.setPickupLocality(reverse ? input.getDestination() : input.getPickupLocality());
             leg.setDestination(reverse ? input.getPickupLocality() : input.getDestination());
             if (!reverse) leg.setPickupAddress(input.getPickupAddress());
@@ -166,33 +182,42 @@ public class ReservationService {
             leg.setDepartureSchedule(reverse ? returnSchedule : input.getDepartureSchedule());
             leg.setPassengerCount(input.getPassengerCount());
             leg.setCompanionNames(input.getCompanionNames());
-            leg.setAmount(reverse ? input.getAmount().subtract(outbound) : outbound);
-            leg.setAmountIsGroupTotal(false);
-            leg.setDiscountAmount(reverse ? input.getDiscountAmount().subtract(discount) : discount);
-            leg.setExtraAmount(reverse ? BigDecimal.ZERO : input.getExtraAmount());
+            if (!partial) {
+                leg.setAmount(reverse ? input.getAmount().subtract(outbound) : outbound);
+                leg.setAmountIsGroupTotal(false);
+                leg.setDiscountAmount(reverse ? input.getDiscountAmount().subtract(discount) : discount);
+                leg.setExtraAmount(reverse ? BigDecimal.ZERO : input.getExtraAmount());
+            }
             leg.setNotes(input.getNotes());
             leg.setRequiresInvoice(input.getRequiresInvoice());
             if (input.hasPaymentReceipt()) leg.setPaymentReceiptUrl(input.getPaymentReceiptUrl());
-            leg.setPaymentVerified(paid);
+            if (!partial) leg.setPaymentVerified(paid);
             leg.setStatus("CONFIRMED");
             leg.synchronizePaymentAndBilling();
             leg.setTravelStatus(reverse && input.getReturnDate() == null ? Reservation.TravelStatus.OPEN_RETURN : Reservation.TravelStatus.SCHEDULED);
         }
-        if (!before.equals(manualSnapshot(group))) {
+        boolean tripChanged = !before.equals(manualSnapshot(group));
+        boolean notifyPassenger = primary.permitsTripWhatsApp() && (tripChanged || !previouslyAllowed);
+        if (notifyPassenger) {
             primary.setManualNotificationPending(true);
             primary.setManualConfirmationSentAt(null);
+        }
+        if (tripChanged || !beforeNotes.equals(group.stream().map(Reservation::getNotes).toList())
+                || previouslyAllowed != primary.permitsTripWhatsApp()) {
             reservationEventRepository.save(ReservationEvent.builder().reservationId(primary.getId())
                     .eventType("RESERVATION_UPDATED").description("Edición asistida del grupo " + code).triggeredBy("ADMIN_PANEL").build());
             reservationRepository.saveAllAndFlush(group);
-            notificationEvents.publishEvent(new com.lunaris.ansenuza.domain.model.ManualReservationCreated(primary.getId()));
+            if (notifyPassenger) {
+                notificationEvents.publishEvent(new com.lunaris.ansenuza.domain.model.ManualReservationCreated(primary.getId()));
+            }
         }
         return group;
     }
 
     private List<String> manualSnapshot(List<Reservation> group) {
-        return group.stream().map(r -> java.util.Arrays.asList(r.getPickupLocality(), r.getDestination(), r.getTravelDate(),
+        return group.stream().map(r -> java.util.Arrays.asList(r.getPassenger().getPhone(), r.getPickupLocality(), r.getDestination(), r.getTravelDate(),
                 r.getDepartureSchedule(), r.getPickupAddress(), r.getPassengerCount(), r.getCompanionNames(), r.getAmount() == null ? null : r.getAmount().stripTrailingZeros(),
-                r.getDiscountAmount() == null ? null : r.getDiscountAmount().stripTrailingZeros(), r.getExtraAmount() == null ? null : r.getExtraAmount().stripTrailingZeros(), r.getNotes(), r.getTripCategory(), r.getRoundTrip(),
+                r.getDiscountAmount() == null ? null : r.getDiscountAmount().stripTrailingZeros(), r.getExtraAmount() == null ? null : r.getExtraAmount().stripTrailingZeros(), r.getTripCategory(), r.getRoundTrip(),
                 r.getReturnDate(), r.getPaymentVerified()).toString()).toList();
     }
 
@@ -433,6 +458,7 @@ public class ReservationService {
             returnReservation.setDestinationCustom(mainReservation.getOriginCustom());
             returnReservation.setCustomPrice(mainReservation.getCustomPrice());
             returnReservation.setCustomPriceIsTotal(mainReservation.isCustomPriceIsTotal());
+            returnReservation.setSpecialWhatsappAllowed(mainReservation.isSpecialWhatsappAllowed());
             returnReservation.setPaymentStatus(mainReservation.getPaymentStatus());
             String returnDirection = oppositeDirection(outboundDirection);
             returnReservation.setRouteDirection(returnDirection);
@@ -460,6 +486,15 @@ public class ReservationService {
         }
         notificationEvents.publishEvent(com.lunaris.ansenuza.domain.model.OperatorNotification.reservation(savedReservations));
         return savedReservations;
+    }
+
+    @Transactional
+    public void queueSpecialReturnNotice(Reservation reservation) {
+        if (!reservation.isSpecialTrip() || !reservation.permitsTripWhatsApp()) return;
+        reservation.setManualConfirmationSentAt(null);
+        reservation.setManualNotificationPending(true);
+        reservationRepository.saveAndFlush(reservation);
+        notificationEvents.publishEvent(new com.lunaris.ansenuza.domain.model.ManualReservationCreated(reservation.getId()));
     }
 
     private static String newSpecialReservationCode() {
@@ -603,108 +638,57 @@ public class ReservationService {
     public CancellationResult cancelReservation(UUID id, String triggeredBy) {
         Reservation reservation = reservationRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> new IllegalArgumentException("Reserva no encontrada: " + id));
-        if (!"CANCELLED".equals(reservation.getStatus())) {
-                assertNotCompleted(reservation);
-                assertCancellationAllowed(reservation, triggeredBy);
-
-                if (isOutboundLeg(reservation) && isUsed(reservation)) {
-                    List<Reservation> returnReservations = associatedReservations(reservation);
-                    if (returnReservations.isEmpty()) {
-                        throw new DomainValidationException(
-                                "La ida ya fue utilizada y no posee una vuelta disponible para cancelar.");
-                    }
-                    BigDecimal credited = returnReservations.stream()
-                            .map(returnReservation -> cancelReturnOnly(
-                                    returnReservation, reservation.getPassenger(), triggeredBy,
-                                    reservation))
-                            .reduce(BigDecimal.ZERO, BigDecimal::add);
-                    return new CancellationResult(credited.signum() > 0, credited);
-                }
-
-                if (isReturnLeg(reservation)) {
-                    List<Reservation> outbounds = associatedReservations(reservation);
-                    java.util.Optional<Reservation> consumedOutbound = outbounds.stream()
-                            .filter(this::isOutboundLeg)
-                            .filter(this::isUsed)
-                            .findFirst();
-                    if (consumedOutbound.isPresent()) {
-                        BigDecimal credited = cancelReturnOnly(
-                                reservation, reservation.getPassenger(), triggeredBy,
-                                consumedOutbound.get());
-                        return new CancellationResult(credited.signum() > 0, credited);
-                    }
-                }
-                
-                Passenger passenger = lockPassenger(reservation.getPassenger());
-                reservation.setPassenger(passenger);
-                BigDecimal saldoActual = passenger.getCurrentBalance() != null ? passenger.getCurrentBalance() : BigDecimal.ZERO;
-                
-                final BigDecimal[] totalReintegro = { BigDecimal.ZERO };
-
-                // El dinero externo exige verificación; el saldo ya debitado siempre se restituye.
-                boolean pagoRealizado = Boolean.TRUE.equals(reservation.getPaymentVerified());
-                if (!pagoRealizado && usedBalance(reservation).signum() == 0
-                        && reservation.recognizedPayment().signum() == 0) {
-                    log.warn("[CANCEL] Cancelación SIN reembolso para reserva {}. Motivo: payment_verified es FALSE (Estado actual: {})",
-                            reservation.getReservationCode(), reservation.getStatus());
-                }
-
-                // 1. Cancelamos la reserva actual seleccionada (Ida o Vuelta Abierta)
-                reservation.setStatus("CANCELLED");
-                reservation.setTravelStatus(Reservation.TravelStatus.CANCELED);
-
-                BigDecimal reintegroReserva = refundableAmount(reservation);
-                totalReintegro[0] = totalReintegro[0].add(reintegroReserva);
-                reservationRepository.saveAndFlush(reservation);
-
-                // Registro del evento
-                ReservationEvent cancelEvent = ReservationEvent.builder()
-                        .reservationId(reservation.getId())
-                        .eventType(reintegroReserva.signum() > 0 ? "CANCELLED_CREDIT_ACCRUED"
-                                : "CANCELLED_WITHOUT_REFUND_UNVERIFIED_PAYMENT")
-                        .description("Reserva " + reservation.getReservationCode() + " dada de baja. Pago verificado anteriormente: " + pagoRealizado)
-                        .triggeredBy(triggeredBy)
-                        .build();
-                reservationEventRepository.save(cancelEvent);
-
-                // 2. 🔄 CASCADA DE GRUPO: cualquier tramo cancela sus tramos gemelos.
-                associatedReservations(reservation).forEach(associated -> {
-                        if (!"CANCELLED".equals(associated.getStatus())) {
-                            assertCancellationAllowed(associated, triggeredBy);
-                            assertNotCompleted(associated);
-                            boolean pagoAsociadoRealizado = Boolean.TRUE.equals(associated.getPaymentVerified());
-                            
-                            associated.setStatus("CANCELLED");
-                            associated.setTravelStatus(Reservation.TravelStatus.CANCELED);
-
-                            BigDecimal reintegroAsociado = refundableAmount(associated);
-                            totalReintegro[0] = totalReintegro[0].add(reintegroAsociado);
-                            reservationRepository.saveAndFlush(associated);
-
-                            ReservationEvent cancelAssociatedEvent = ReservationEvent.builder()
-                                    .reservationId(associated.getId())
-                                    .eventType(reintegroAsociado.signum() > 0 ? "CANCELLED_CREDIT_ACCRUED"
-                                            : "CANCELLED_WITHOUT_REFUND_UNVERIFIED_PAYMENT")
-                                    .description("Cancelación automática del grupo "
-                                            + reservation.getBookingGroupCode()
-                                            + " por baja de " + reservation.getReservationCode()
-                                            + ". Pago verificado: " + pagoAsociadoRealizado)
-                                    .triggeredBy(triggeredBy)
-                                    .build();
-                            reservationEventRepository.save(cancelAssociatedEvent);
-                        }
-                    });
-
-                // 3. 💳 ACREDITACIÓN CONTROLADA: Sumamos reintegros validados a la cuenta corriente (Corregido Typo)
-                if (totalReintegro[0].compareTo(BigDecimal.ZERO) > 0) {
-                    passenger.setCurrentBalance(saldoActual.add(totalReintegro[0]));
-                    passengerRepository.saveAndFlush(passenger);
-                    log.info("[CANCEL] Reembolso acreditado: {} a pasajero {}",
-                            totalReintegro[0], passenger.getPhone());
-                }
-                return new CancellationResult(pagoRealizado, totalReintegro[0]);
+        if ("CANCELLED".equalsIgnoreCase(reservation.getStatus())) {
+            return new CancellationResult(false, BigDecimal.ZERO);
         }
-        return new CancellationResult(false, BigDecimal.ZERO);
+        assertNotCompleted(reservation);
+        assertCancellationAllowed(reservation, triggeredBy);
+
+        List<Reservation> group = cancellationGroup(reservation);
+        var associated = group.stream().filter(leg -> leg != reservation)
+                .filter(leg -> !"CANCELLED".equalsIgnoreCase(leg.getStatus())).toList();
+        if (isOutboundLeg(reservation) && isUsed(reservation)) {
+            if (associated.isEmpty()) {
+                throw new DomainValidationException(
+                        "La ida ya fue utilizada y no posee una vuelta disponible para cancelar.");
+            }
+            BigDecimal credited = associated.stream()
+                    .map(leg -> cancelReturnOnly(leg, reservation, triggeredBy, group))
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            return new CancellationResult(credited.signum() > 0, credited);
+        }
+
+        if (isReturnLeg(reservation)) {
+            var consumedOutbound = associated.stream().filter(this::isOutboundLeg)
+                    .filter(this::isUsed).findFirst();
+            if (consumedOutbound.isPresent()) {
+                BigDecimal credited = cancelReturnOnly(reservation, consumedOutbound.get(), triggeredBy, group);
+                return new CancellationResult(credited.signum() > 0, credited);
+            }
+        }
+
+        for (Reservation leg : associated) {
+            assertCancellationAllowed(leg, triggeredBy);
+            assertNotCompleted(leg);
+        }
+        Passenger passenger = lockPassenger(reservation.getPassenger());
+        BigDecimal credited = BigDecimal.ZERO;
+        for (Reservation leg : group) {
+            if ("CANCELLED".equalsIgnoreCase(leg.getStatus())) continue;
+            BigDecimal refund = refundableAmount(leg, recognizedPaymentForRefund(leg, group));
+            markCancelled(leg);
+            credited = credited.add(refund);
+            reservationEventRepository.save(ReservationEvent.builder()
+                    .reservationId(leg.getId())
+                    .eventType(refund.signum() > 0 ? "CANCELLED_CREDIT_ACCRUED"
+                            : "CANCELLED_WITHOUT_REFUND_UNVERIFIED_PAYMENT")
+                    .description("Reserva " + leg.getReservationCode() + " dada de baja. Pago verificado anteriormente: "
+                            + Boolean.TRUE.equals(leg.getPaymentVerified()))
+                    .triggeredBy(triggeredBy)
+                    .build());
+        }
+        credit(passenger, credited);
+        return new CancellationResult(Boolean.TRUE.equals(reservation.getPaymentVerified()), credited);
     }
 
     @Transactional
@@ -721,10 +705,11 @@ public class ReservationService {
         if (totalSeats - returnedSeats <= 0) {
             throw new ReservationAlreadyCompletedException();
         }
+        normalizeRefundShares(reservation);
         BigDecimal totalAmount = amountWithExtras(reservation);
         BigDecimal seatAmount = totalAmount.divide(
                 BigDecimal.valueOf(totalSeats), 2, RoundingMode.HALF_UP);
-        BigDecimal paidBefore = reservation.recognizedPayment();
+        BigDecimal paidBefore = reservation.recognizedPaymentForRefund();
         BigDecimal seatPaid = paidBefore.divide(BigDecimal.valueOf(totalSeats), 2, RoundingMode.HALF_UP).min(paidBefore);
         BigDecimal balanceBefore = usedBalance(reservation);
         BigDecimal seatBalance = balanceBefore.divide(BigDecimal.valueOf(totalSeats), 2, RoundingMode.HALF_UP).min(balanceBefore);
@@ -739,6 +724,9 @@ public class ReservationService {
         reservation.setExtraAmount(remainingExtra);
         reservation.setUsedBalance(balanceBefore.subtract(seatBalance));
         reservation.setRecognizedPaidAmount(paidBefore.subtract(seatPaid));
+        if (reservation.hasVerifiedPayment()) {
+            reservation.setApprovedPaymentAmount(paidBefore.subtract(seatPaid));
+        }
         if (returnedSeats > 0) {
             reservation.setTravelStatus(Reservation.TravelStatus.PARTIALLY_COMPLETED);
         }
@@ -757,23 +745,19 @@ public class ReservationService {
                 .build());
     }
 
-    private BigDecimal cancelReturnOnly(
-            Reservation returnReservation, Passenger passenger, String triggeredBy,
-            Reservation consumedOutbound) {
+    private BigDecimal cancelReturnOnly(Reservation returnReservation, Reservation consumedOutbound,
+            String triggeredBy, List<Reservation> group) {
         assertNotCompleted(returnReservation);
         assertCancellationAllowed(returnReservation, triggeredBy);
-        boolean refundable = isRefundEligible(returnReservation);
-        BigDecimal refund = refundable
-                ? refundableAmount(returnReservation)
-                : BigDecimal.ZERO;
+        BigDecimal refund = refundableAmount(returnReservation, recognizedPaymentForRefund(returnReservation, group));
+        boolean refundable = refund.signum() > 0;
+        Passenger passenger = lockPassenger(returnReservation.getPassenger());
         BigDecimal oneWayAdjustment = refundable && pricingAndScheduleService != null
                 ? pricingAndScheduleService.calculateOneWaySurcharge(
                         consumedOutbound.getTotalSeats()).min(refund)
                 : BigDecimal.ZERO;
         refund = refund.subtract(oneWayAdjustment).max(BigDecimal.ZERO);
-        returnReservation.setStatus("CANCELLED");
-        returnReservation.setTravelStatus(Reservation.TravelStatus.CANCELED);
-        reservationRepository.saveAndFlush(returnReservation);
+        markCancelled(returnReservation);
         credit(passenger, refund);
         reservationEventRepository.save(ReservationEvent.builder()
                 .reservationId(returnReservation.getId())
@@ -806,40 +790,92 @@ public class ReservationService {
         return refund;
     }
 
-    private List<Reservation> associatedReservations(Reservation parent) {
-        List<Reservation> grouped = parent.getBookingGroupCode() == null
-                || parent.getBookingGroupCode().isBlank()
-                ? List.of()
-                : reservationRepository.findByBookingGroupCodeForUpdate(parent.getBookingGroupCode());
-        List<Reservation> associated = grouped.stream()
-                .filter(candidate -> !java.util.Objects.equals(candidate.getId(), parent.getId()))
-                .filter(candidate -> !"CANCELLED".equalsIgnoreCase(candidate.getStatus()))
-                .toList();
-        if (!associated.isEmpty()) {
-            return associated;
-        }
-        String groupCode = paymentGroupCode(parent.getReservationCode());
-        if (groupCode == null) {
-            return List.of();
-        }
-        List<Reservation> legacyGroup = reservationRepository
-                .findReservationGroupForUpdate(groupCode).stream()
-                .filter(candidate -> !java.util.Objects.equals(candidate.getId(), parent.getId()))
-                .filter(candidate -> !"CANCELLED".equalsIgnoreCase(candidate.getStatus()))
-                .toList();
-        if (!legacyGroup.isEmpty()) {
-            return legacyGroup;
-        }
-        String twinCode = isOutboundLeg(parent)
-                ? groupCode + "-VUELTA" : groupCode + "-IDA";
-        return reservationRepository.findByReservationCode(twinCode)
-                .filter(candidate -> !"CANCELLED".equalsIgnoreCase(candidate.getStatus()))
-                .stream()
-                .toList();
+    private void markCancelled(Reservation leg) {
+        leg.setStatus("CANCELLED");
+        leg.setTravelStatus(Reservation.TravelStatus.CANCELED);
+        reservationRepository.saveAndFlush(leg);
     }
 
-    private BigDecimal refundableAmount(Reservation reservation) {
-        BigDecimal paidAmount = usedBalance(reservation).add(reservation.recognizedPayment());
+    private List<Reservation> cancellationGroup(Reservation selected) {
+        var group = new ArrayList<Reservation>();
+        group.add(selected);
+        String code = BookingInvoiceAmount.groupCode(selected);
+        if (code.startsWith("UUID:")) return group;
+        var linked = reservationRepository.findReservationGroupForUpdate(code);
+        linked.stream().filter(leg -> !java.util.Objects.equals(leg.getId(), selected.getId()))
+                .forEach(group::add);
+        return group;
+    }
+
+    private BigDecimal recognizedPaymentForRefund(Reservation leg, List<Reservation> group) {
+        if (!leg.isAmountIsGroupTotal() || !leg.hasVerifiedPayment()) {
+            return leg.recognizedPaymentForRefund();
+        }
+        var shared = sharedTotalLegs(group);
+        var primary = shared.getFirst();
+        BigDecimal extra = approvedSharedExtra(leg, primary);
+        BigDecimal approvedBase = primary.getApprovedPaymentAmount() == null
+                ? sharedBase(shared)
+                : primary.getApprovedPaymentAmount().subtract(approvedSharedExtra(primary, primary));
+        return sharedPortion(approvedBase, leg, shared).add(extra);
+    }
+
+    private List<Reservation> sharedTotalLegs(List<Reservation> group) {
+        var shared = group.stream().filter(Reservation::isAmountIsGroupTotal)
+                .sorted(java.util.Comparator.comparing(Reservation::getReservationCode,
+                        java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()))
+                        .thenComparing(Reservation::getId))
+                .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
+        var primary = BookingInvoiceAmount.primaryReservation(shared, shared.getFirst());
+        shared.remove(primary);
+        shared.addFirst(primary);
+        return shared;
+    }
+
+    private BigDecimal sharedBase(List<Reservation> shared) {
+        return BookingInvoiceAmount.total(shared).subtract(shared.stream()
+                .map(this::extraAmount).reduce(BigDecimal.ZERO, BigDecimal::add));
+    }
+
+    private BigDecimal approvedSharedExtra(Reservation leg, Reservation primary) {
+        BigDecimal approved = leg.getApprovedPaymentAmount();
+        if (approved == null) return extraAmount(leg);
+        // V143 guarda base y extra en el tramo principal, y solo el extra en los demás.
+        return leg == primary ? extraAmount(leg).min(approved) : approved;
+    }
+
+    private BigDecimal sharedPortion(BigDecimal base, Reservation leg, List<Reservation> shared) {
+        int index = shared.indexOf(leg);
+        return prorated(base, index + 1, shared.size()).subtract(prorated(base, index, shared.size()));
+    }
+
+    private BigDecimal prorated(BigDecimal amount, int seats, int totalSeats) {
+        return amount.multiply(BigDecimal.valueOf(seats))
+                .divide(BigDecimal.valueOf(totalSeats), 2, RoundingMode.HALF_UP);
+    }
+
+    /** Antes de achicar un tramo, guarda importes por tramo para que las bajas sucesivas no redistribuyan el total. */
+    private void normalizeRefundShares(Reservation reservation) {
+        if (!reservation.isAmountIsGroupTotal()) return;
+        var group = cancellationGroup(reservation);
+        var shared = sharedTotalLegs(group);
+        BigDecimal base = sharedBase(shared);
+        var payments = shared.stream().map(leg -> recognizedPaymentForRefund(leg, group)).toList();
+        for (int i = 0; i < shared.size(); i++) {
+            Reservation leg = shared.get(i);
+            leg.setAmount(sharedPortion(base, leg, shared));
+            if (leg.hasVerifiedPayment()) leg.setApprovedPaymentAmount(payments.get(i));
+            leg.setAmountIsGroupTotal(false);
+        }
+        reservationRepository.saveAll(shared);
+    }
+
+    private BigDecimal extraAmount(Reservation reservation) {
+        return reservation.getExtraAmount() == null ? BigDecimal.ZERO : reservation.getExtraAmount();
+    }
+
+    private BigDecimal refundableAmount(Reservation reservation, BigDecimal recognizedPayment) {
+        BigDecimal paidAmount = usedBalance(reservation).add(recognizedPayment);
         if (paidAmount.signum() == 0) {
             return BigDecimal.ZERO;
         }
@@ -848,9 +884,7 @@ public class ReservationService {
         }
         int totalSeats = reservation.getTotalSeats();
         int unusedSeats = Math.max(0, totalSeats - returnedSeats(reservation));
-        return paidAmount
-                .multiply(BigDecimal.valueOf(unusedSeats))
-                .divide(BigDecimal.valueOf(totalSeats), 2, RoundingMode.HALF_UP);
+        return prorated(paidAmount, unusedSeats, totalSeats);
     }
 
     private void credit(Passenger passenger, BigDecimal amount) {
@@ -879,7 +913,7 @@ public class ReservationService {
      * debitado sí es valor realizado y debe poder restituirse.
      */
     public boolean isRefundEligible(Reservation reservation) {
-        return reservation != null && (reservation.recognizedPayment().signum() > 0
+        return reservation != null && (reservation.recognizedPaymentForRefund().signum() > 0
                 || usedBalance(reservation).signum() > 0);
     }
 
@@ -1007,6 +1041,11 @@ public class ReservationService {
         }
         // A. Si eligen volver MENOS pasajeros de los que tiene el grupo actualmente (Split por Bloque)
         if (cantidadVuelven < asientosOriginales) {
+            normalizeRefundShares(original);
+            BigDecimal approved = original.getApprovedPaymentAmount();
+            BigDecimal approvedForBlock = approved == null ? null
+                    : prorated(approved, cantidadVuelven, asientosOriginales);
+            if (approved != null) original.setApprovedPaymentAmount(approved.subtract(approvedForBlock));
             java.math.BigDecimal montoTotal = original.getAmount() != null ? original.getAmount() : java.math.BigDecimal.ZERO;
             java.math.BigDecimal valorButacaIndividual = montoTotal.divide(java.math.BigDecimal.valueOf(asientosOriginales), 2, java.math.RoundingMode.HALF_UP);
             java.math.BigDecimal montoBloqueDesglosado = valorButacaIndividual.multiply(java.math.BigDecimal.valueOf(cantidadVuelven));
@@ -1019,15 +1058,34 @@ public class ReservationService {
             // Generamos la nueva fila física en la base de datos para los pasajeros que sí viajan
             Reservation tramoIndependiente = new Reservation();
             tramoIndependiente.setPassenger(original.getPassenger());
+            tramoIndependiente.setTripCategory(original.getTripCategory());
+            tramoIndependiente.setOriginCustom(original.getOriginCustom());
+            tramoIndependiente.setDestinationCustom(original.getDestinationCustom());
+            tramoIndependiente.setCustomPrice(original.getCustomPrice());
+            tramoIndependiente.setCustomPriceIsTotal(original.isCustomPriceIsTotal());
+            tramoIndependiente.setSpecialWhatsappAllowed(original.isSpecialWhatsappAllowed());
             tramoIndependiente.setTravelDate(travelDate);
             tramoIndependiente.setPickupLocality(original.getPickupLocality());
             tramoIndependiente.setPickupAddress(pickupAddress != null && !pickupAddress.isBlank() ? pickupAddress : original.getPickupAddress());
             tramoIndependiente.setDestination(original.getDestination());
             tramoIndependiente.setAmount(montoBloqueDesglosado);
+            tramoIndependiente.setApprovedPaymentAmount(approvedForBlock);
             tramoIndependiente.setPassengerCount(cantidadVuelven); // Cantidad exacta elegida por Martín
             tramoIndependiente.setStatus("CONFIRMED");
             tramoIndependiente.setRoundTrip(false); // Desactivado para evitar bucles de combo
-            tramoIndependiente.setPaymentVerified(true);
+            boolean paymentVerified = original.hasVerifiedPayment();
+            if (original.isSpecialTrip() || original.getRecognizedPaidAmount() != null) {
+                BigDecimal recognized = original.getRecognizedPaidAmount();
+                if (recognized != null) {
+                    BigDecimal creditedToBlock = prorated(recognized, cantidadVuelven, asientosOriginales);
+                    original.setRecognizedPaidAmount(recognized.subtract(creditedToBlock));
+                    tramoIndependiente.setRecognizedPaidAmount(creditedToBlock);
+                }
+                tramoIndependiente.setPaymentVerified(paymentVerified);
+                tramoIndependiente.synchronizePaymentAndBilling();
+            } else {
+                tramoIndependiente.setPaymentVerified(true);
+            }
             tramoIndependiente.setDriver(assignedDriver);
             tramoIndependiente.setReturnDate(travelDate);
             tramoIndependiente.setDepartureSchedule(normalizedSchedule);

@@ -20,6 +20,7 @@ import com.lunaris.ansenuza.infrastructure.whatsapp.WhatsAppWebhookParser;
 import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
 import java.util.Map;
+import java.util.List;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.BeforeEach;
@@ -41,7 +42,7 @@ class WhatsAppWebhookControllerSecurityTest {
         parser = mock(WhatsAppWebhookParser.class);
         dispatcher = mock(WhatsAppMessageDispatcher.class);
         inbox = mock(WhatsAppWebhookInboxService.class);
-        when(parser.parse(any(Map.class))).thenReturn(null);
+        when(parser.parse(any(Map.class))).thenReturn(new WhatsAppWebhookParser.Batch(List.of(), List.of()));
         MockEnvironment environment = new MockEnvironment();
         environment.setActiveProfiles("production");
         WhatsAppWebhookController controller = new WhatsAppWebhookController(
@@ -90,9 +91,9 @@ class WhatsAppWebhookControllerSecurityTest {
     void duplicateMessageReturnsOkWithoutDispatching() throws Exception {
         byte[] body = "{\"object\":\"whatsapp_business_account\"}"
                 .getBytes(StandardCharsets.UTF_8);
-        when(parser.parse(any(Map.class))).thenReturn(new IncomingMessage(
+        when(parser.parse(any(Map.class))).thenReturn(new WhatsAppWebhookParser.Batch(List.of(new IncomingMessage(
                 "wamid.duplicate", "543512282251", IncomingMessage.MessageType.TEXT,
-                "hola", null, null, null));
+                "hola", null, null, null)), List.of()));
         when(inbox.claim("wamid.duplicate")).thenReturn(false);
 
         mockMvc.perform(post("/whatsapp/webhook")
