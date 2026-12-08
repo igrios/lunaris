@@ -3,9 +3,9 @@ package com.lunaris.ansenuza.application.usecase;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.LocalTime;
 import java.util.List;
 import java.util.LinkedHashMap;
+import java.util.Objects;
 import org.springframework.stereotype.Service;
 import com.lunaris.ansenuza.domain.model.Reservation;
 import com.lunaris.ansenuza.domain.model.Passenger;
@@ -129,13 +129,25 @@ public class GetBillingPanelUseCase {
                 rawDoc,
                 CuilCalculator.suggestCuil(rawDoc),
                 BookingInvoiceAmount.billableAmount(primary, legs),
-                primary.getTravelDate(),
+                resolveTravelDate(primary, legs),
                 route,
                 verified,
                 primary.isBillingPaymentPartial(),
                 verified ? BookingInvoiceAmount.approvedAmount(legs) : null,
                 recognized, pending
         );
+    }
+
+    private LocalDate resolveTravelDate(Reservation primary, List<Reservation> activeLegs) {
+        if (primary.getTravelDate() != null) {
+            return primary.getTravelDate();
+        }
+        // createdAt ya se registra como hora local de Córdoba.
+        return activeLegs.stream()
+                .map(Reservation::getTravelDate)
+                .filter(Objects::nonNull)
+                .min(LocalDate::compareTo)
+                .orElseGet(() -> primary.getCreatedAt() == null ? null : primary.getCreatedAt().toLocalDate());
     }
 
     private String baseCode(Reservation reservation) {

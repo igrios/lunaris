@@ -8,10 +8,14 @@ import static org.mockito.Mockito.when;
 import com.lunaris.ansenuza.domain.model.Passenger;
 import com.lunaris.ansenuza.domain.model.Invoice;
 import com.lunaris.ansenuza.domain.model.Reservation;
+import com.lunaris.ansenuza.domain.model.TripCategory;
+import com.lunaris.ansenuza.domain.model.TripType;
 import com.lunaris.ansenuza.domain.repository.InvoiceRepository;
 import com.lunaris.ansenuza.domain.repository.ReservationRepository;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.YearMonth;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -100,6 +104,49 @@ class GetBillingPanelUseCaseTest {
         assertEquals(LocalDate.of(2026, 8, 10), row.travelDate());
         assertEquals(new BigDecimal("105000"), row.amount());
         assertEquals(true, row.route().contains("Ida y Vuelta"));
+    }
+
+    @Test
+    void pendingSpecialGroupWithUndatedPrimaryUsesReturnDateForMonthlyFilter() {
+        var reservations = mock(ReservationRepository.class);
+        var invoices = mock(InvoiceRepository.class);
+        var outbound = Reservation.builder().id(UUID.randomUUID()).reservationCode("ESP-2F3D4DA53-IDA")
+                .tripCategory(TripCategory.SPECIAL).tripType(TripType.OPEN_RETURN)
+                .travelStatus(Reservation.TravelStatus.OPEN_RETURN)
+                .createdAt(LocalDateTime.of(2026, 11, 30, 23, 45))
+                .amount(new BigDecimal("50000")).paymentVerified(true).requiresInvoice(true).build();
+        var returned = Reservation.builder().reservationCode("ESP-2F3D4DA53-VUELTA")
+                .tripCategory(TripCategory.SPECIAL).travelDate(LocalDate.of(2026, 12, 10))
+                .amount(new BigDecimal("50000")).paymentVerified(true).requiresInvoice(true).build();
+        var cancelled = Reservation.builder().bookingGroupCode("ESP-2F3D4DA53")
+                .travelStatus(Reservation.TravelStatus.CANCELED).travelDate(LocalDate.of(2026, 11, 20)).build();
+        when(reservations.findPendingInvoiceReservations()).thenReturn(List.of(outbound, returned));
+        when(reservations.findReservationGroup("ESP-2F3D4DA53")).thenReturn(List.of(outbound, cancelled, returned));
+
+        var panel = new GetBillingPanelUseCase(reservations, invoices).execute();
+
+        assertEquals(1, panel.pendientes().size());
+        var row = panel.pendientes().getFirst();
+        assertEquals(outbound.getId(), row.reservationId());
+        assertEquals(LocalDate.of(2026, 12, 10), row.travelDate());
+        assertEquals("2026-12", YearMonth.from(row.travelDate()).toString());
+    }
+
+    @Test
+    void pendingGroupWithoutTravelDatesUsesPrimaryCreationDateInCordoba() {
+        var reservations = mock(ReservationRepository.class);
+        var invoices = mock(InvoiceRepository.class);
+        var outbound = Reservation.builder().reservationCode("ESP-002-IDA")
+                .createdAt(LocalDateTime.of(2026, 11, 30, 23, 45))
+                .amount(new BigDecimal("50000")).paymentVerified(true).build();
+        var returned = Reservation.builder().reservationCode("ESP-002-VUELTA")
+                .createdAt(LocalDateTime.of(2026, 12, 1, 0, 15))
+                .amount(new BigDecimal("50000")).paymentVerified(true).build();
+        when(reservations.findPendingInvoiceReservations()).thenReturn(List.of(outbound, returned));
+
+        var panel = new GetBillingPanelUseCase(reservations, invoices).execute();
+
+        assertEquals(LocalDate.of(2026, 11, 30), panel.pendientes().getFirst().travelDate());
     }
 
     @Test
