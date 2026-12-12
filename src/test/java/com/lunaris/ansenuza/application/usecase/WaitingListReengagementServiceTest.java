@@ -12,13 +12,13 @@ import com.lunaris.ansenuza.domain.repository.ConversationSessionRepository;
 import com.lunaris.ansenuza.domain.repository.WaitingListRepository;
 import java.time.LocalDate;
 import java.util.Optional;
-import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 class WaitingListReengagementServiceTest {
 
-    @Test
-    void marksEntryNotifiedCreatesReentrySessionAndSendsButtons() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void promotesWithoutOverridingManualPause(boolean manual) {
         WaitingListRepository waitingList = mock(WaitingListRepository.class);
         ConversationSessionRepository sessions = mock(ConversationSessionRepository.class);
         MessagingPort messaging = mock(MessagingPort.class);
@@ -33,7 +33,9 @@ class WaitingListReengagementServiceTest {
                 .status(WaitingListEntry.WAITING)
                 .build();
         when(waitingList.findByIdForUpdate(7L)).thenReturn(Optional.of(entry));
-        when(sessions.findByPhoneNumber(entry.getPhoneNumber())).thenReturn(Optional.empty());
+        when(sessions.findByPhoneNumber(entry.getPhoneNumber())).thenReturn(manual
+                ? Optional.of(ConversationSession.builder().phoneNumber(entry.getPhoneNumber())
+                        .botPaused(true).manuallyPaused(true).build()) : Optional.empty());
         WaitingListReengagementService service =
                 new WaitingListReengagementService(waitingList, sessions, messaging);
 
@@ -44,6 +46,8 @@ class WaitingListReengagementServiceTest {
         verify(sessions).saveAndFlush(captor.capture());
         assertEquals("CONFIRMING_WAITING_LIST_BOOKING", captor.getValue().getCurrentStep());
         assertEquals(7L, captor.getValue().getWaitingListEntryId());
+        assertEquals(manual, captor.getValue().isBotPaused());
+        assertEquals(manual, captor.getValue().isManuallyPaused());
         verify(messaging).sendButtons(
                 org.mockito.ArgumentMatchers.eq(entry.getPhoneNumber()),
                 org.mockito.ArgumentMatchers.eq("Lugar disponible"),

@@ -19,7 +19,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import java.util.List;
 
-@WebMvcTest({BotMonitorController.class, AssistedReservationDraftController.class})
+@WebMvcTest({ChatInboxController.class, BotMonitorController.class, AssistedReservationDraftController.class})
 @Import({SecurityConfig.class, PassengerBearerAuthenticationFilter.class})
 class BotMonitorWebTest {
     @MockitoBean com.lunaris.ansenuza.application.usecase.CreateManualReservationUseCase createManualReservation;
@@ -35,6 +35,7 @@ class BotMonitorWebTest {
     @MockitoBean OperationControlService operations;
     @MockitoBean ReservationService reservations;
     @MockitoBean BotMonitorService monitor;
+    @MockitoBean ChatInboxService inbox;
     @MockitoBean SimpMessagingTemplate websocket;
     @MockitoBean AccountRepository accounts;
     @MockitoBean PassengerOtpService otp;
@@ -105,7 +106,10 @@ class BotMonitorWebTest {
         when(row.getPassengerName()).thenReturn("Ana");
         when(row.getLastMessage()).thenReturn("<script>alert(1)</script>");
         when(row.getBotPaused()).thenReturn(true);
-        when(monitor.rows()).thenReturn(List.of(row));
+        when(row.getManuallyPaused()).thenReturn(true);
+        when(row.getConversationId()).thenReturn(57L);
+        when(row.getUnreadCount()).thenReturn(3);
+        when(monitor.rows(BotMonitorService.Filter.OPEN, "", 0)).thenReturn(List.of(row));
         mvc.perform(get("/admin/bot/monitor").with(user("operador-nuevo").roles("OPERADOR")))
                 .andExpect(status().isOk());
         mvc.perform(get("/admin/bot/monitor/rows").with(user("operador-nuevo").roles("OPERADOR")))
@@ -136,7 +140,7 @@ class BotMonitorWebTest {
         when(row.getTravelDate()).thenReturn(java.time.LocalDate.of(2030, 1, 2));
         when(row.getPassengerCount()).thenReturn(4);
         when(row.getCustomPrice()).thenReturn(new java.math.BigDecimal("83000.01"));
-        when(monitor.rows()).thenReturn(List.of(row));
+        when(monitor.rows(BotMonitorService.Filter.OPEN, "", 0)).thenReturn(List.of(row));
         for (String url : List.of("/admin/bot/monitor", "/admin/bot/monitor/rows")) {
             mvc.perform(get(url).with(user("op").roles("OPERADOR")))
                     .andExpect(status().isOk())
@@ -191,5 +195,42 @@ class BotMonitorWebTest {
         org.assertj.core.api.Assertions.assertThat(captor.getValue().getTripCategory()).isEqualTo(com.lunaris.ansenuza.domain.model.TripCategory.REGULAR);
         org.assertj.core.api.Assertions.assertThat(captor.getValue().getPaymentVerified()).isTrue();
         verifyNoInteractions(messages);
+    }
+
+    @Test void inboxRequiresCsrfAndOperationalRole() throws Exception {
+        String base = "/admin/bot/monitor/conversations/7/";
+        when(inbox.resolve(7L, 9L, "op")).thenReturn(true);
+        for (String action : List.of("read", "resolve", "reopen")) {
+            mvc.perform(post(base + action).with(user("op").roles("OPERADOR")).param("seen", "9"))
+                    .andExpect(status().isForbidden());
+            for (String role : List.of("CHOFER", "FACTURACION")) {
+                mvc.perform(post(base + action).with(user("otro").roles(role)).with(csrf()).param("seen", "9"))
+                        .andExpect(status().isForbidden());
+            }
+            for (String role : List.of("ADMIN", "OPERADOR")) {
+                mvc.perform(post(base + action).with(user("op").roles(role)).with(csrf()).param("seen", "9"))
+                        .andExpect(status().isNoContent());
+            }
+        }
+        mvc.perform(post(base + "resolve").with(user("op").roles("OPERADOR")).with(csrf()).param("seen", "8"))
+                .andExpect(status().isConflict());
+        verify(inbox, times(2)).read(7L, 9L);
+        verify(inbox, times(2)).reopen(7L);
+    }
+
+    @Test void historyWithoutSessionCanBeReopenedAndHasAssistedChat() throws Exception {
+        var row = mock(ConversationSessionRepository.MonitorRow.class);
+        when(row.getPhoneNumber()).thenReturn("5493511234567");
+        when(row.getId()).thenReturn(null);
+        when(row.getConversationId()).thenReturn(91L);
+        when(row.getStatus()).thenReturn("RESOLVED");
+        when(row.getLastMessageAt()).thenReturn(java.time.LocalDateTime.of(2026, 10, 2, 13, 45));
+        when(monitor.rows(BotMonitorService.Filter.RESOLVED, "Ana", 1)).thenReturn(List.of(row));
+        mvc.perform(get("/admin/bot/monitor/rows").with(user("op").roles("OPERADOR"))
+                .param("filter", "RESOLVED").param("q", "Ana").param("page", "1"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("Reabrir")))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("02/10/2026 13:45")))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("/admin/chat/5493511234567#formReservaManual")));
     }
 }

@@ -20,9 +20,12 @@ public class BotMonitorService {
     private final ConversationSessionRepository sessions;
     private final SimpMessagingTemplate messaging;
 
+    public enum Filter { OPEN, UNREAD, MUTED, RESOLVED, ALL }
+    public static final int PAGE_SIZE = 40;
+
     @Transactional(readOnly = true)
-    public List<ConversationSessionRepository.MonitorRow> rows() {
-        return sessions.findMonitorRows();
+    public List<ConversationSessionRepository.MonitorRow> rows(Filter filter, String term, int page) {
+        return sessions.findMonitorRows(filter.name(), term.strip(), PAGE_SIZE + 1, (long) page * PAGE_SIZE);
     }
 
     public record SpecialTripDetails(String originCustom, String destinationCustom,

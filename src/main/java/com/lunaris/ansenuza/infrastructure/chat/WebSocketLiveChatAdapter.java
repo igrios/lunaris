@@ -1,11 +1,12 @@
 package com.lunaris.ansenuza.infrastructure.chat;
 
-import java.time.LocalDateTime;
+import com.lunaris.ansenuza.application.usecase.ChatInboxService;
+import org.springframework.transaction.event.TransactionalEventListener;
+import lombok.RequiredArgsConstructor;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Component;
 import com.lunaris.ansenuza.application.port.LiveChatPort;
 import com.lunaris.ansenuza.domain.model.ChatMessage;
-import com.lunaris.ansenuza.domain.repository.ChatMessageRepository;
 import com.lunaris.ansenuza.domain.repository.ConversationSessionRepository;
 import com.lunaris.ansenuza.domain.repository.LocalityRepository;
 import com.lunaris.ansenuza.application.conversation.BotRoute;
@@ -17,31 +18,14 @@ import com.lunaris.ansenuza.domain.model.Locality;
  * del cliente y lo emite por WebSocket al tópico de la sala de chat del operador.
  */
 @Component
+@RequiredArgsConstructor
 public class WebSocketLiveChatAdapter implements LiveChatPort {
 
-    private final ChatMessageRepository chatMessageRepository;
+    private final ChatInboxService inbox;
     private final SimpMessagingTemplate messagingTemplate;
     private final ConversationSessionRepository sessionRepository;
     private final LocalityRepository localityRepository;
     private final org.springframework.context.ApplicationEventPublisher events;
-
-    public WebSocketLiveChatAdapter(ChatMessageRepository chatMessageRepository,
-            SimpMessagingTemplate messagingTemplate, ConversationSessionRepository sessionRepository,
-            LocalityRepository localityRepository) {
-        this(chatMessageRepository, messagingTemplate, sessionRepository, localityRepository, event -> {});
-    }
-
-    @org.springframework.beans.factory.annotation.Autowired
-    public WebSocketLiveChatAdapter(ChatMessageRepository chatMessageRepository,
-            SimpMessagingTemplate messagingTemplate,
-            ConversationSessionRepository sessionRepository,
-            LocalityRepository localityRepository, org.springframework.context.ApplicationEventPublisher events) {
-        this.events = events;
-        this.chatMessageRepository = chatMessageRepository;
-        this.messagingTemplate = messagingTemplate;
-        this.sessionRepository = sessionRepository;
-        this.localityRepository = localityRepository;
-    }
 
     @Override
     public void conversationChanged() {
@@ -51,16 +35,17 @@ public class WebSocketLiveChatAdapter implements LiveChatPort {
     @Override
     public void recordIncomingMessage(String phoneNumber, String text) {
         String readableText = readableText(phoneNumber, text);
-        ChatMessage msgCliente = chatMessageRepository.saveAndFlush(ChatMessage.builder()
-                .phoneNumber(phoneNumber)
-                .messageText(readableText)
-                .fromOperator(false)
-                .timestamp(com.lunaris.ansenuza.shared.ArgentinaTime.now())
-                .build());
-
-        messagingTemplate.convertAndSend("/topic/messages/" + phoneNumber, msgCliente);
-        conversationChanged();
+        inbox.append(phoneNumber, readableText, false);
         events.publishEvent(new com.lunaris.ansenuza.domain.model.PassengerMessageReceived(phoneNumber));
+    }
+
+    @TransactionalEventListener
+    public void committed(ChatInboxService.Changed change) {
+        ChatMessage message = change.message();
+        if (message != null && !message.isFromOperator()) {
+            messagingTemplate.convertAndSend("/topic/messages/" + message.getPhoneNumber(), message);
+        }
+        conversationChanged();
     }
 
     String readableText(String phoneNumber, String text) {

@@ -64,6 +64,9 @@ public class ChatController {
         model.addAttribute("chatCanSend", assistedChat.canSend(phoneNumber));
         model.addAttribute("passenger", passengerRepository.findFirstByPhone(phoneNumber).orElse(null));
         model.addAttribute("historial", historial);
+        model.addAttribute("conversationId", messageRepository.conversationId(phoneNumber).orElse(null));
+        model.addAttribute("seenId", historial.stream().map(ChatMessage::getId)
+                .filter(java.util.Objects::nonNull).max(Long::compareTo).orElse(null));
         model.addAttribute("phone", phoneNumber);
         model.addAttribute("chatWindowActive", conversationWindowService.isActive(phoneNumber));
         model.addAttribute("chatWindowExpiresAt",

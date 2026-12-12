@@ -1,6 +1,6 @@
 package com.lunaris.ansenuza.infrastructure.web.controller;
 
-import java.security.Principal;
+import com.lunaris.ansenuza.application.usecase.BotMonitorService;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.util.HashMap;
@@ -58,16 +58,29 @@ public class BotMonitorController {
     private final com.lunaris.ansenuza.application.usecase.CreateManualReservationUseCase createManualReservation;
 
     @GetMapping("/monitor")
-    public String getMonitor(Model model, Principal principal) {
-        model.addAttribute("sesiones", botMonitorService.rows());
+    public String getMonitor(Model model, @RequestParam(defaultValue = "OPEN") BotMonitorService.Filter filter,
+            @RequestParam(defaultValue = "") String q, @RequestParam(defaultValue = "0") int page) {
+        populateRows(model, filter, q, page);
         model.addAttribute("jornadaActiva", operationControlService.isHumanActionEnabled());
         return "admin/bot-monitor";
     }
 
     @GetMapping("/monitor/rows")
-    public String monitorRows(Model model) {
-        model.addAttribute("sesiones", botMonitorService.rows());
+    public String monitorRows(Model model, @RequestParam(defaultValue = "OPEN") BotMonitorService.Filter filter,
+            @RequestParam(defaultValue = "") String q, @RequestParam(defaultValue = "0") int page) {
+        populateRows(model, filter, q, page);
         return "admin/bot-monitor :: monitorRows";
+    }
+
+    private void populateRows(Model model, BotMonitorService.Filter filter, String q, int page) {
+        page = Math.max(0, page);
+        var rows = botMonitorService.rows(filter, q, page);
+        int size = BotMonitorService.PAGE_SIZE;
+        model.addAttribute("sesiones", rows.subList(0, Math.min(size, rows.size())));
+        model.addAttribute("hasNext", rows.size() > size);
+        model.addAttribute("page", page);
+        model.addAttribute("filter", filter.name());
+        model.addAttribute("q", q);
     }
 
     @PostMapping("/monitor/special-trip")

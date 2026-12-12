@@ -2,10 +2,8 @@ package com.lunaris.ansenuza.application.usecase;
 
 import com.lunaris.ansenuza.domain.exception.DomainValidationException;
 import com.lunaris.ansenuza.domain.model.ChatMessage;
-import com.lunaris.ansenuza.domain.repository.ChatMessageRepository;
 import com.lunaris.ansenuza.domain.repository.ConversationSessionRepository;
 import com.lunaris.ansenuza.infrastructure.whatsapp.WhatsAppService;
-import com.lunaris.ansenuza.shared.ArgentinaTime;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
@@ -19,7 +17,7 @@ import org.springframework.transaction.event.TransactionalEventListener;
 @Slf4j
 public class SendOperatorMessageUseCase {
     private final ConversationSessionRepository sessions;
-    private final ChatMessageRepository messages;
+    private final ChatInboxService inbox;
     private final TakeOverConversationUseCase takeOver;
     private final AssistedChatService assistedChat;
     private final ApplicationEventPublisher events;
@@ -41,12 +39,7 @@ public class SendOperatorMessageUseCase {
             throw new DomainValidationException(
                     "La ventana de WhatsApp venció. Reenviá la plantilla contacto_pasajero.");
         }
-        ChatMessage saved = messages.saveAndFlush(ChatMessage.builder()
-                .phoneNumber(phone)
-                .messageText(text.trim())
-                .fromOperator(true)
-                .timestamp(ArgentinaTime.now())
-                .build());
+        ChatMessage saved = inbox.append(phone, text.trim(), true);
         events.publishEvent(new OperatorMessageRegistered(phone, saved.getMessageText()));
         return saved;
     }

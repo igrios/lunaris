@@ -32,7 +32,7 @@ import static org.mockito.ArgumentMatchers.*;
         "spring.datasource.username=sa", "spring.datasource.password=",
         "lunaris.public-base-url=https://lunaris.test", "lunaris.manual-notification.retry-ms=3600000"
 })
-@Import({CreateManualReservationUseCase.class, ReservationService.class, ManualReservationNotificationService.class,
+@Import({ChatInboxService.class, com.lunaris.ansenuza.infrastructure.chat.WebSocketLiveChatAdapter.class, CreateManualReservationUseCase.class, ReservationService.class, ManualReservationNotificationService.class,
         ManualReservationChatHandoffService.class,
         IssueInvoiceUseCase.class, InvoicePersistenceService.class,
         WhatsAppConversationWindowService.class, MarkTripAsPaidService.class})
@@ -49,7 +49,10 @@ class ManualReservationIntegrationTest {
     @Autowired MarkTripAsPaidService payments;
     @Autowired ReservationEventRepository audit;
     @Autowired ConversationSessionRepository sessions;
-    @MockitoBean com.lunaris.ansenuza.application.port.LiveChatPort liveChat;
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    com.lunaris.ansenuza.infrastructure.chat.WebSocketLiveChatAdapter liveChat;
+    @MockitoBean org.springframework.messaging.simp.SimpMessagingTemplate socket;
+    @Autowired ChatConversationRepository conversations;
     @MockitoBean WhatsAppMessagingAdapter messaging;
     @MockitoBean InvoiceStoragePort storage;
     @MockitoBean OnboardPassengerUseCase onboarding;
@@ -62,15 +65,12 @@ class ManualReservationIntegrationTest {
         var input = specialBooking();
         manual.execute(input, null);
         commit();
-        var socket = mock(org.springframework.messaging.simp.SimpMessagingTemplate.class);
-        var adapter = new com.lunaris.ansenuza.infrastructure.chat.WebSocketLiveChatAdapter(chats, socket,
-                sessions, mock(LocalityRepository.class), events);
         var whatsApp = mock(com.lunaris.ansenuza.infrastructure.whatsapp.WhatsAppService.class);
         var operation = mock(OperationControlService.class);
         var promotion = mock(ProcessPromotionCommandUseCase.class);
         var cancellation = mock(ReservationCancellationService.class);
         var orchestrator = new com.lunaris.ansenuza.application.conversation.ConversationOrchestrator(
-                List.of(), sessions, adapter, operation, cancellation, mock(DriverRepository.class),
+                List.of(), sessions, liveChat, operation, cancellation, mock(DriverRepository.class),
                 reservations, whatsApp, promotion, onboarding);
         String phone = input.getPassenger().getPhone();
         for (String text : List.of("hola", "Retiro: Belgrano 450, Suardi", "Acompañantes: Ana y Juan")) {
@@ -79,6 +79,7 @@ class ManualReservationIntegrationTest {
             assertThat(chats.findAll()).anyMatch(message -> phone.equals(message.getPhoneNumber())
                     && text.equals(message.getMessageText()) && !message.isFromOperator());
         }
+        assertThat(conversations.findByPhoneNumber(phone).orElseThrow().getUnreadCount()).isEqualTo(3);
         verify(socket, times(3)).convertAndSend(eq("/topic/messages/" + phone), any(ChatMessage.class));
         verifyNoInteractions(whatsApp, promotion, cancellation, operation);
         assertThat(sessions.findByPhoneNumber(phone)).get().satisfies(s -> {
@@ -733,5 +734,20 @@ class ManualReservationIntegrationTest {
     private void commit() {
         TestTransaction.flagForCommit();
         TestTransaction.end();
+    }
+
+    @Test
+    void receiptCreatesOneUnreadAndBroadcastsOnlyAfterCommit() {
+        String phone = "5493562123400";
+        var storagePort = mock(com.lunaris.ansenuza.application.port.ReceiptStoragePort.class);
+        when(storagePort.downloadAndSaveReceipt("media")).thenReturn("https://example.org/receipt.jpg");
+        var receipts = new ProcessPaymentReceiptUseCase(passengers, reservations, storagePort, messaging,
+                liveChat, mock(SameDayBookingPolicy.class), service, mock(PersistPaymentReceiptUseCase.class), pricing);
+        events.publishEvent(new PassengerMessageReceived(phone));
+        receipts.execute(phone, "media");
+        verifyNoInteractions(socket);
+        commit();
+        assertThat(conversations.findByPhoneNumber(phone).orElseThrow().getUnreadCount()).isOne();
+        verify(socket).convertAndSend(eq("/topic/messages/" + phone), any(ChatMessage.class));
     }
 }

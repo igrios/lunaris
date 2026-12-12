@@ -11,6 +11,12 @@ public interface ConversationSessionRepository
 
     interface MonitorRow {
         Long getId();
+        Long getConversationId();
+        String getStatus();
+        int getUnreadCount();
+        boolean getManuallyPaused();
+        Long getLastMessageId();
+        LocalDateTime getLastMessageAt();
         String getPhoneNumber();
         String getPassengerName();
         String getCurrentStep();
@@ -27,7 +33,10 @@ public interface ConversationSessionRepository
     }
 
     @org.springframework.data.jpa.repository.Query(value = """
-        SELECT s.id AS id, s.phone_number AS phoneNumber,
+        SELECT s.id AS id, phones.phone_number AS phoneNumber, c.id AS conversationId,
+               COALESCE(c.status, 'OPEN') AS status, COALESCE(c.unread_count, 0) AS unreadCount,
+               COALESCE(s.manually_paused, false) AS manuallyPaused,
+               m.id AS lastMessageId, COALESCE(c.last_message_at, m.timestamp, s.last_interaction) AS lastMessageAt,
                COALESCE(NULLIF(TRIM(CONCAT(CONCAT(p.first_name, ' '), p.last_name)), ''),
                         s.passenger_name, 'Cliente Anónimo') AS passengerName,
                s.current_step AS currentStep, COALESCE(s.bot_paused, false) AS botPaused,
@@ -36,18 +45,34 @@ public interface ConversationSessionRepository
                s.destination_custom AS destinationCustom, s.travel_date AS travelDate,
                s.passenger_count AS passengerCount, s.custom_price AS customPrice,
                i.message AS inquiryMessage
-        FROM conversation_sessions s
-        LEFT JOIN (SELECT p.*, ROW_NUMBER() OVER (PARTITION BY phone ORDER BY id) AS rn
-                   FROM passengers p) p ON p.phone = s.phone_number AND p.rn = 1
-        LEFT JOIN (SELECT m.*, ROW_NUMBER() OVER (
-                       PARTITION BY phone_number ORDER BY timestamp DESC, id DESC) AS rn
-                   FROM chat_messages m) m ON m.phone_number = s.phone_number AND m.rn = 1
-        LEFT JOIN (SELECT i.*, ROW_NUMBER() OVER (
-                       PARTITION BY phone ORDER BY created_at DESC, id DESC) AS rn
-                   FROM inquiries i WHERE status = 'PENDING') i ON i.phone = s.phone_number AND i.rn = 1
-        ORDER BY COALESCE(m.timestamp, s.last_interaction) DESC NULLS LAST, s.id DESC
+        FROM (SELECT phone_number FROM chat_conversations
+              UNION SELECT phone_number FROM conversation_sessions) phones
+        LEFT JOIN chat_conversations c ON c.phone_number = phones.phone_number
+        LEFT JOIN conversation_sessions s ON s.phone_number = phones.phone_number
+        LEFT JOIN passengers p ON p.id = (SELECT p2.id FROM passengers p2
+            WHERE p2.phone = phones.phone_number ORDER BY p2.id LIMIT 1)
+        LEFT JOIN chat_messages m ON m.id = COALESCE(c.last_message_id,
+            (SELECT m2.id FROM chat_messages m2 WHERE m2.phone_number = phones.phone_number
+             ORDER BY m2.timestamp DESC, m2.id DESC LIMIT 1))
+        LEFT JOIN inquiries i ON i.id = (SELECT i2.id FROM inquiries i2
+            WHERE i2.phone = phones.phone_number AND i2.status = 'PENDING'
+            ORDER BY i2.created_at DESC, i2.id DESC LIMIT 1)
+        WHERE (:filter = 'ALL' OR :filter = COALESCE(c.status, 'OPEN')
+            OR (:filter = 'UNREAD' AND c.unread_count > 0)
+            OR (:filter = 'MUTED' AND s.bot_paused = true))
+          AND (:term = '' OR POSITION(:term IN phones.phone_number) > 0
+            OR POSITION(LOWER(:term) IN LOWER(COALESCE(NULLIF(TRIM(CONCAT(CONCAT(p.first_name, ' '), p.last_name)), ''),
+                        s.passenger_name, 'Cliente Anónimo'))) > 0
+            OR POSITION(LOWER(:term) IN LOWER(m.message_text)) > 0)
+        ORDER BY COALESCE(c.last_message_at, m.timestamp, s.last_interaction) DESC NULLS LAST,
+                 c.id DESC NULLS LAST, s.id DESC
+        LIMIT :limitRows OFFSET :skipRows
         """, nativeQuery = true)
-    List<MonitorRow> findMonitorRows();
+    List<MonitorRow> findMonitorRows(String filter, String term, int limitRows, long skipRows);
+
+    default List<MonitorRow> findMonitorRows() {
+        return findMonitorRows("OPEN", "", 40, 0);
+    }
 
     Optional<ConversationSession>
     findByPhoneNumber(String phoneNumber);

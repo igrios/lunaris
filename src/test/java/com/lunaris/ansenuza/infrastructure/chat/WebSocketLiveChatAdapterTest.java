@@ -2,7 +2,7 @@ package com.lunaris.ansenuza.infrastructure.chat;
 
 import com.lunaris.ansenuza.domain.model.ConversationSession;
 import com.lunaris.ansenuza.domain.model.Locality;
-import com.lunaris.ansenuza.domain.repository.ChatMessageRepository;
+import com.lunaris.ansenuza.application.usecase.ChatInboxService;
 import com.lunaris.ansenuza.domain.repository.ConversationSessionRepository;
 import com.lunaris.ansenuza.domain.repository.LocalityRepository;
 import org.junit.jupiter.api.Test;
@@ -16,7 +16,7 @@ class WebSocketLiveChatAdapterTest {
     private final ConversationSessionRepository sessions = mock(ConversationSessionRepository.class);
     private final LocalityRepository localities = mock(LocalityRepository.class);
     private final WebSocketLiveChatAdapter adapter = new WebSocketLiveChatAdapter(
-            mock(ChatMessageRepository.class), mock(SimpMessagingTemplate.class), sessions, localities);
+            mock(ChatInboxService.class), mock(SimpMessagingTemplate.class), sessions, localities, event -> {});
 
     @Test
     void mapsInteractiveButtonPayloadsToOperatorFriendlyText() {

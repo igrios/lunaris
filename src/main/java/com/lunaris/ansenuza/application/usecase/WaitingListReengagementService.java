@@ -44,7 +44,7 @@ public class WaitingListReengagementService {
         session.setPassengerCount(entry.getPassengerCount());
         session.setWaitingListEntryId(entry.getId());
         session.setCurrentStep("CONFIRMING_WAITING_LIST_BOOKING");
-        session.setBotPaused(false);
+        session.setBotPaused(session.isManuallyPaused());
         conversationSessionRepository.saveAndFlush(session);
 
         entry.setStatus(WaitingListEntry.NOTIFIED);
