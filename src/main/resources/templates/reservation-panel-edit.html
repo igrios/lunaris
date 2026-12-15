@@ -19,6 +19,12 @@
             <span id="destinationSummary" th:text="${state.selected.destination}"></span>
         </span>
     </p>
+    <div th:with="balance=${state.selected.passenger.currentBalance}">
+        <div th:if="${balance != null and balance > 0}" class="alert alert-warning" role="status">
+            <strong th:text="|Saldo a favor disponible: $${#numbers.formatDecimal(balance, 1, 'POINT', 2, 'COMMA')}|"></strong>
+            <div>Puede provenir de una cancelación previa.</div>
+        </div>
+    </div>
     <p th:if="${errorMessage}" th:text="${errorMessage}" class="alert alert-danger" role="alert"></p>
     <p th:if="${state.operationalOnly}" class="alert alert-info">
         Esta reserva admite correcciones operativas. Se conservan el estado, los importes y los documentos asociados.

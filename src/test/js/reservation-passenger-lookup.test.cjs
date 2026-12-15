@@ -5,33 +5,38 @@ const vm = require('node:vm');
 const template = readFileSync('src/main/resources/templates/reservation-form.html', 'utf8');
 const source = template.slice(template.indexOf('        const passengerLookupFields'), template.indexOf('        const isRoundTripCheck'));
 
-function setup(fetch) {
+function setup(fetch, documentNumber = '') {
     const field = value => ({value, listeners: {}, addEventListener(event, callback) {this.listeners[event] = callback;}});
     const address = field('');
     const context = {
-        firstNameInput: field(''), lastNameInput: field(''), phoneInput: field(''), cuilInput: field('12345678'),
+        firstNameInput: field(''), lastNameInput: field(''), phoneInput: field(''), cuilInput: field(documentNumber),
         document: {querySelector: () => address},
-        alertaDiv: {classList: {add() {}, remove() {}}}, saldoSpan: {},
+        alertaDiv: {classList: Object.assign(new Set(['d-none']), {remove(key) {this.delete(key);}})}, saldoSpan: {},
         promoMode: false, isPromoRedemption: false,
         fetch, console: {error() {}}
     };
     vm.createContext(context);
     vm.runInContext(source, context);
+    context.cuilInput.value ||= '12345678';
     return {...context, address};
 }
-const passenger = {firstName: 'Ana', lastName: 'Pérez', phone: '543511234567', cuil: '12345678', address: 'San Martín 100'};
+const passenger = {currentBalance: 125000.5, firstName: 'Ana', lastName: 'Pérez', phone: '543511234567', cuil: '12345678', address: 'San Martín 100'};
 const response = data => ({ok: true, status: 200, json: async () => data});
 
 test('document blur fills contact and pickup address and refreshes balance', async () => {
     const urls = [];
-    const form = setup(async url => {urls.push(url); return response(url.startsWith('/passengers') ? passenger : {existe: true, saldo: 500});});
+    const form = setup(async url => {urls.push(url); return response(passenger);});
     await form.cuilInput.listeners.blur();
     assert.equal(urls[0], '/passengers/by-cuil?cuil=12345678');
     assert.equal(form.firstNameInput.value, 'Ana');
     assert.equal(form.lastNameInput.value, 'Pérez');
     assert.equal(form.phoneInput.value, passenger.phone);
     assert.equal(form.address.value, passenger.address);
-    assert.equal(form.saldoSpan.innerText, '500.00');
+    assert.equal(urls.length, 1);
+    assert.equal(form.saldoSpan.innerText, '125.000,50');
+    assert.ok(form.alertaDiv.classList.has('d-flex'));
+    form.phoneInput.listeners.input();
+    assert.ok(form.alertaDiv.classList.has('d-none'));
 });
 
 test('phone blur uses phone endpoint and fills the document', async () => {
@@ -126,3 +131,19 @@ test('empty identifiers do not send requests or disable manual entry', async () 
     form.firstNameInput.value = 'Alta nueva';
     assert.equal(form.firstNameInput.value, 'Alta nueva');
 });
+
+test('prefilled document shows credit without a phone or changing form fields', async () => {
+    const form = setup(async () => response({...passenger, phone: null}), passenger.cuil);
+    await new Promise(setImmediate);
+    assert.equal(form.saldoSpan.innerText, '125.000,50');
+    assert.equal(form.firstNameInput.value, '');
+});
+
+for (const currentBalance of [null, 0, -50, undefined]) {
+    test(`phone lookup hides credit for balance ${currentBalance}`, async () => {
+        const form = setup(async () => response({...passenger, currentBalance}));
+        form.phoneInput.value = passenger.phone;
+        await form.phoneInput.listeners.blur();
+        assert.ok(form.alertaDiv.classList.has('d-none'));
+    });
+}

@@ -21,13 +21,14 @@ class PassengerDetailsServiceTest {
         when(repository.findFirstByPhone("+54 9 351 1234567")).thenReturn(Optional.empty());
         when(repository.findFirstByPhone("543511234567")).thenReturn(Optional.of(Passenger.builder()
                 .firstName("Ana").lastName("Pérez").cuil("123").phone("543511234567")
-                .address("San Martín 100").locality("Córdoba").notes("Equipaje").build()));
+                .address("San Martín 100").locality("Córdoba").notes("Equipaje").currentBalance(new BigDecimal("125000.50")).build()));
         var result = service.findByPhone(" +54 9 351 1234567 ").orElseThrow();
         assertEquals("Ana", result.firstName());
         assertEquals("Pérez", result.lastName());
         assertEquals("123", result.cuil());
         assertEquals("San Martín 100", result.address());
         assertEquals("Equipaje", result.notes());
+        assertEquals(new BigDecimal("125000.50"), result.currentBalance());
         verify(repository, never()).save(any());
     }
 
@@ -45,7 +46,7 @@ class PassengerDetailsServiceTest {
         when(repository.findByDocument("20123456789", page)).thenReturn(java.util.List.of(
                 Passenger.builder().firstName("Ana").lastName("Pérez").cuil("20-12345678-9")
                         .phone("543511234567").address("San Martín 100").locality("Córdoba")
-                        .notes("Equipaje").build()));
+                        .notes("Equipaje").currentBalance(new BigDecimal("125000.50")).build()));
         var result = service.findByCuil(" 20-12345678-9 ").orElseThrow();
         assertEquals("Ana", result.firstName());
         assertEquals("Pérez", result.lastName());
@@ -53,6 +54,7 @@ class PassengerDetailsServiceTest {
         assertEquals("San Martín 100", result.address());
         assertEquals("Córdoba", result.locality());
         assertEquals("Equipaje", result.notes());
+        assertEquals(new BigDecimal("125000.50"), result.currentBalance());
         assertTrue(service.findByCuil("12.345.678").isEmpty());
         verify(repository).findByDocument("12345678", page);
         verify(repository, never()).save(any());

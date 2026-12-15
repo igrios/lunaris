@@ -8,6 +8,7 @@ import com.lunaris.ansenuza.infrastructure.web.dto.UpdatePassengerRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import java.math.BigDecimal;
 import java.util.UUID;
 import java.util.Optional;
 import com.lunaris.ansenuza.shared.PhoneUtils;
@@ -38,10 +39,7 @@ public class PassengerDetailsService {
                 // Los registros históricos pueden usar teléfonos sin formato internacional.
             }
         }
-        return passengerByPhone.map(passenger -> new PassengerLookup(
-                passenger.getId(), passenger.getFirstName(), passenger.getLastName(),
-                passenger.getCuil(), passenger.getPhone(), passenger.getAddress(),
-                passenger.getLocality(), passenger.getNotes()));
+        return passengerByPhone.map(PassengerLookup::from);
     }
 
     @Transactional(readOnly = true)
@@ -51,14 +49,17 @@ public class PassengerDetailsService {
         }
         String document = cuil.replaceAll("[^0-9]", "");
         return repository.findByDocument(document, org.springframework.data.domain.PageRequest.of(0, 1))
-                .stream().findFirst().map(passenger -> new PassengerLookup(
-                        passenger.getId(), passenger.getFirstName(), passenger.getLastName(),
-                        passenger.getCuil(), passenger.getPhone(), passenger.getAddress(),
-                        passenger.getLocality(), passenger.getNotes()));
+                .stream().findFirst().map(PassengerLookup::from);
     }
 
     public record PassengerLookup(UUID id, String firstName, String lastName, String cuil,
-            String phone, String address, String locality, String notes) {}
+            String phone, String address, String locality, String notes, BigDecimal currentBalance) {
+        private static PassengerLookup from(Passenger passenger) {
+            return new PassengerLookup(passenger.getId(), passenger.getFirstName(), passenger.getLastName(),
+                    passenger.getCuil(), passenger.getPhone(), passenger.getAddress(),
+                    passenger.getLocality(), passenger.getNotes(), passenger.getCurrentBalance());
+        }
+    }
 
     @Transactional
     public Passenger update(UUID id, UpdatePassengerRequest request) {

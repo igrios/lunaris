@@ -21,14 +21,14 @@ class PassengerControllerTest {
                 .setControllerAdvice(new ApiExceptionHandler()).build();
         when(service.findByPhone("456")).thenReturn(java.util.Optional.of(
                 new PassengerDetailsService.PassengerLookup(UUID.randomUUID(), "Ana", "Pérez",
-                        "123", "456", "San Martín 100", "Morteros", "Equipaje")));
+                        "123", "456", "San Martín 100", "Morteros", "Equipaje", java.math.BigDecimal.valueOf(125000))));
         mvc.perform(get("/passengers/by-phone").param("phone", "456"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.firstName").value("Ana"))
+                .andExpect(jsonPath("$.currentBalance").value(125000))
                 .andExpect(jsonPath("$.lastName").value("Pérez"))
                 .andExpect(jsonPath("$.cuil").value("123"))
                 .andExpect(jsonPath("$.address").value("San Martín 100"))
-                .andExpect(jsonPath("$.notes").value("Equipaje"))
-                .andExpect(jsonPath("$.currentBalance").doesNotExist());
+                .andExpect(jsonPath("$.notes").value("Equipaje"));
         mvc.perform(get("/passengers/by-phone").param("phone", "789"))
                 .andExpect(status().isNoContent()).andExpect(content().string(""));
         mvc.perform(get("/passengers/by-phone")).andExpect(status().isBadRequest());
@@ -42,9 +42,10 @@ class PassengerControllerTest {
                 .setControllerAdvice(new ApiExceptionHandler()).build();
         when(service.findByCuil("12345678")).thenReturn(java.util.Optional.of(
                 new PassengerDetailsService.PassengerLookup(UUID.randomUUID(), "Ana", "Pérez",
-                        "12345678", "543511234567", "San Martín 100", "Morteros", "Equipaje")));
+                        "12345678", "543511234567", "San Martín 100", "Morteros", "Equipaje", java.math.BigDecimal.valueOf(125000))));
         mvc.perform(get("/passengers/by-cuil").param("cuil", "12345678"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.firstName").value("Ana"))
+                .andExpect(jsonPath("$.currentBalance").value(125000))
                 .andExpect(jsonPath("$.lastName").value("Pérez"))
                 .andExpect(jsonPath("$.phone").value("543511234567"))
                 .andExpect(jsonPath("$.cuil").value("12345678"))
