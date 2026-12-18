@@ -2,6 +2,7 @@ package com.lunaris.ansenuza.infrastructure.web.controller;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.lunaris.ansenuza.infrastructure.web.dto.reservation.SpecialAgendaTripView;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -12,6 +13,25 @@ import com.lunaris.ansenuza.domain.model.Passenger;
 import com.lunaris.ansenuza.domain.model.Reservation;
 
 class AgendaPassengerBoardTemplateTest {
+    @Test
+    void specialAgendaLabelsOnlyExplicitLegsInOriginalOrder() throws Exception {
+        String template = Files.readString(Path.of("src/main/resources/templates/agenda-day.html"));
+        int start = template.indexOf("<section th:if=\"${specialTrips");
+        String section = template.substring(start, template.indexOf("</section>", start) + "</section>".length());
+        Context context = new Context();
+        context.setVariable("specialTrips", List.of("A-VUELTA", "B", "C-IDA").stream()
+                .map(code -> Reservation.builder().reservationCode(code).routeDirection("IDA")
+                        .passenger(Passenger.builder().firstName("Ana").lastName("Pérez").build())
+                        .amount(java.math.BigDecimal.TEN).paymentVerified(true).build())
+                .map(SpecialAgendaTripView::from).toList());
+
+        String html = new SpringTemplateEngine().process(section, context);
+        org.assertj.core.api.Assertions.assertThat(html)
+                .containsSubsequence("data-leg=\"VUELTA\"", ">VUELTA</span>", ">A-VUELTA</small>",
+                        ">B</small>", "data-leg=\"IDA\"", ">IDA</span>", ">C-IDA</small>")
+                .containsOnlyOnce(">IDA</span>").containsOnlyOnce(">VUELTA</span>");
+    }
+
     @Test
     void specialAgendaEscapesFreeTextAndEnablesInvoiceOnlyAfterPayment() throws Exception {
         String template = Files.readString(Path.of("src/main/resources/templates/agenda-day.html"));
@@ -24,7 +44,7 @@ class AgendaPassengerBoardTemplateTest {
                 .amount(new java.math.BigDecimal("258000.00"))
                 .paymentVerified(false).build();
         Context context = new Context();
-        context.setVariable("specialTrips", List.of(com.lunaris.ansenuza.infrastructure.web.dto.reservation.SpecialAgendaTripView.from(reservation)));
+        context.setVariable("specialTrips", List.of(SpecialAgendaTripView.from(reservation)));
         SpringTemplateEngine engine = new SpringTemplateEngine();
         String pending = engine.process(section, context);
         assertTrue(pending.contains("&lt;script&gt;Suardi&lt;/script&gt;"));

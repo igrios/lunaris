@@ -42,6 +42,27 @@
         .passenger-card:hover { transform: translateY(-3px); }
         .passenger-card:focus-visible { outline: 3px solid #0d6efd; outline-offset: 3px; }
         #detailNotes { white-space: pre-wrap; overflow-wrap: anywhere; }
+        @media screen {
+            .special-trips [data-leg="IDA"] {
+                --bs-table-bg: #f0f7ff;
+                --leg-accent: #0753a4;
+            }
+            .special-trips [data-leg="VUELTA"] {
+                --bs-table-bg: #fff7e6;
+                --leg-accent: #994000;
+            }
+            .special-trips [data-leg] > td:first-child {
+                border-left: 4px solid var(--leg-accent);
+            }
+            .special-trips .leg-label {
+                background-color: var(--leg-accent);
+                color: white;
+                padding: .2em .55em;
+                border-radius: .375rem;
+                font-size: .75rem;
+                font-weight: 700;
+            }
+        }
         @media (prefers-reduced-motion: reduce) {
             .passenger-card { transition: none; }
             .passenger-card:hover { transform: none; }
@@ -71,11 +92,18 @@
                 <h2 class="h4">Viajes especiales</h2>
                 <p>Importes totales por tramo, incluyendo todos los pasajeros. En ida y vuelta, el total acordado se reparte entre ambos tramos. Al registrar el pago se confirma el cobro de todo el viaje y se habilita la factura del grupo.</p>
                 <div class="table-responsive">
-                    <table class="table align-middle">
+                    <table class="table align-middle special-trips">
                         <thead><tr><th>Horario / Código</th><th>Pasajero / Trayecto</th><th>Pasajeros</th><th>Precio total</th><th>Pago</th><th>Factura</th><th>Acción</th></tr></thead>
                         <tbody>
-                            <tr th:each="specialTrip : ${specialTrips}" th:with="trip=${specialTrip.reservation}">
-                                <td><span th:text="${trip.departureSchedule}"></span><br><small th:text="${trip.reservationCode}"></small></td>
+                            <tr th:each="specialTrip : ${specialTrips}" th:with="trip=${specialTrip.reservation},
+                                code=${trip.reservationCode ?: ''},
+                                leg=${code.endsWith('-IDA') ? 'IDA' : (code.endsWith('-VUELTA') ? 'VUELTA' : null)}"
+                                th:attr="data-leg=${leg}">
+                                <td>
+                                    <span th:text="${trip.departureSchedule}"></span><br>
+                                    <span class="leg-label d-print-none" th:if="${leg != null}" th:text="${leg}"></span>
+                                    <small th:text="${code}"></small>
+                                </td>
                                 <td><span th:text="${trip.passenger.firstName + ' ' + trip.passenger.lastName}"></span><br>
                                     <span th:text="${trip.originCustom + ' → ' + trip.destinationCustom}"></span></td>
                                 <td th:text="${trip.passengerCount}"></td>
