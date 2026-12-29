@@ -146,6 +146,10 @@ class RecurringBookingRegressionTest {
         var p = passenger();
         var date = LocalDate.of(2027, 1, 31);
         var first = leg(p, "G2-VUELTA", date);
+        first.setRoundTrip(true);
+        first.setTripType(TripType.ROUND_TRIP);
+        first.setReturnDate(date.plusDays(1));
+        first.setPaymentConfirmedAt(date.atStartOfDay());
         reservations.saveAllAndFlush(List.of(leg(p, "G1", date.minusMonths(1)), first,
                 leg(p, "G2-IDA", date.plusDays(1)), leg(p, "G3", date.plusMonths(1))));
         var controller = new BillingViewController(new GetBillingPanelUseCase(reservations, invoices), null, null);
@@ -161,7 +165,36 @@ class RecurringBookingRegressionTest {
         assertThat(all.pendientes()).hasSize(3);
         assertThat(all.ingresoMes()).isEqualByComparingTo(jan.ingresoMes());
         controller.panel(null, model);
-        assertThat(model.get("period")).isEqualTo("todos");
+        String current = java.time.YearMonth.from(com.lunaris.ansenuza.shared.ArgentinaTime.today()).toString();
+        assertThat(model.get("period")).isEqualTo(current);
+        assertThat(model.get("issuedPeriod")).isEqualTo(current);
+        assertThat(model.get("billingMonths").toString()).contains(current, "2027-01");
+        var initial = (BillingPanelView) model.get("panel");
+        assertThat(initial.pendientes()).containsExactlyInAnyOrderElementsOf(all.pendientes().stream()
+                .filter(row -> row.travelDate().toString().startsWith(current)).toList());
+
+        controller.panel("todos", "2027-01", model);
+        var januaryIncome = (BillingPanelView) model.get("panel");
+        assertThat(januaryIncome.pendientes()).hasSize(3);
+        assertThat(januaryIncome.ingresoMes()).isEqualByComparingTo("10");
+        controller.panel("2027-01", "todos", model);
+        var allIncome = (BillingPanelView) model.get("panel");
+        assertThat(allIncome.pendientes()).isEqualTo(jan.pendientes());
+        assertThat(allIncome.ingresoMes()).isEqualByComparingTo("10");
+    }
+
+    @Test void issuedInvoicesUseTheirOwnMonthEvenWhenPendingMonthDiffers() {
+        var invoiceRepo = mock(InvoiceRepository.class);
+        when(invoiceRepo.findAllIssuedWithReservation()).thenReturn(List.of(
+                Invoice.builder().invoiceNumber("ENE").createdAt(LocalDate.of(2027, 1, 31).atStartOfDay()).build(),
+                Invoice.builder().invoiceNumber("FEB").createdAt(LocalDate.of(2027, 2, 1).atStartOfDay()).build()));
+        var controller = new BillingViewController(new GetBillingPanelUseCase(reservations, invoiceRepo), null, null);
+        var model = new ExtendedModelMap();
+        controller.panel("2027-01", "2027-02", model);
+        var panel = (BillingPanelView) model.get("panel");
+        assertThat(panel.emitidas()).singleElement().satisfies(row -> assertThat(row.invoiceNumber()).isEqualTo("FEB"));
+        controller.panel("2027-01", "todos", model);
+        assertThat(((BillingPanelView) model.get("panel")).emitidas()).hasSize(2);
     }
 
     @Test void sharedBaseWithMissingApprovalIsCountedOnceIncludingExtras() {

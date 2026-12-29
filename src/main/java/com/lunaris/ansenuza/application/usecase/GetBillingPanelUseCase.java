@@ -2,6 +2,7 @@ package com.lunaris.ansenuza.application.usecase;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.LinkedHashMap;
@@ -29,16 +30,24 @@ public class GetBillingPanelUseCase {
 
     @org.springframework.transaction.annotation.Transactional(readOnly = true)
     public BillingPanelView execute() {
+        return execute(YearMonth.from(com.lunaris.ansenuza.shared.ArgentinaTime.today()).toString());
+    }
+
+    @org.springframework.transaction.annotation.Transactional(readOnly = true)
+    public BillingPanelView execute(String issuedPeriod) {
         LocalDate today = com.lunaris.ansenuza.shared.ArgentinaTime.today();
         LocalDateTime startOfDay = today.atStartOfDay();
         LocalDateTime startOfTomorrow = today.plusDays(1).atStartOfDay();
-        LocalDateTime startOfMonth = today.withDayOfMonth(1).atStartOfDay();
-        LocalDateTime startOfNextMonth = today.withDayOfMonth(1).plusMonths(1).atStartOfDay();
+        // La métrica sigue la fecha de cobro confirmado, aunque el PDF se emita otro día.
+        YearMonth month = "todos".equals(issuedPeriod) ? null : YearMonth.parse(issuedPeriod);
+        LocalDateTime start = month == null ? LocalDateTime.of(1, 1, 1, 0, 0) : month.atDay(1).atStartOfDay();
+        LocalDateTime end = month == null ? LocalDateTime.of(10000, 1, 1, 0, 0)
+                : month.plusMonths(1).atDay(1).atStartOfDay();
 
         BigDecimal ingresoHoy = reservationRepository.sumConfirmedIncomeBetween(startOfDay, startOfTomorrow);
         long countHoy = reservationRepository.countConfirmedIncomeBetween(startOfDay, startOfTomorrow);
-        BigDecimal ingresoMes = reservationRepository.sumConfirmedIncomeBetween(startOfMonth, startOfNextMonth);
-        long countMes = reservationRepository.countConfirmedIncomeBetween(startOfMonth, startOfNextMonth);
+        BigDecimal ingresoMes = reservationRepository.sumConfirmedIncomeBetween(start, end);
+        long countMes = reservationRepository.countConfirmedIncomeBetween(start, end);
 
         List<PendingInvoiceRow> pendientes = consolidatePendingInvoices(
                 reservationRepository.findPendingInvoiceReservations());

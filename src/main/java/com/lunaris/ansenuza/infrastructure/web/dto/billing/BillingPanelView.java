@@ -19,4 +19,12 @@ public record BillingPanelView(
                 .filter(row -> row.travelDate() != null && month.equals(java.time.YearMonth.from(row.travelDate())))
                 .toList(), emitidas);
     }
+
+    public BillingPanelView forIssuedPeriod(String period) {
+        if ("todos".equals(period)) return this;
+        var month = java.time.YearMonth.parse(period);
+        return new BillingPanelView(ingresoHoy, countHoy, ingresoMes, countMes, pendientes, emitidas.stream()
+                .filter(row -> row.createdAt() != null && month.equals(java.time.YearMonth.from(row.createdAt())))
+                .toList());
+    }
 }

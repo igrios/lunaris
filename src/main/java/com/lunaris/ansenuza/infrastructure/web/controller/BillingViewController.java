@@ -3,6 +3,8 @@ package com.lunaris.ansenuza.infrastructure.web.controller;
 import java.math.BigDecimal;
 import java.time.YearMonth;
 import java.util.UUID;
+import java.util.TreeSet;
+import java.util.Comparator;
 import com.lunaris.ansenuza.application.usecase.InvoicePersistenceService;
 import com.lunaris.ansenuza.domain.exception.DomainValidationException;
 import com.lunaris.ansenuza.domain.exception.AgendaTripNotFoundException;
@@ -40,17 +42,32 @@ public class BillingViewController {
 
     private final InvoicePersistenceService invoicePersistenceService;
 
+    public String panel(String periodo, Model model) {
+        return panel(periodo, null, model);
+    }
+
     @GetMapping
-    public String panel(@RequestParam(required = false) String periodo, Model model) {
+    public String panel(@RequestParam(required = false) String periodo,
+            @RequestParam(required = false) String emision, Model model) {
         String currentMonth = YearMonth.from(ArgentinaTime.today()).toString();
-        model.addAttribute("currentMonth", currentMonth);
-        String period = validPeriod(periodo) ? periodo : "todos";
+        String period = validPeriod(periodo) ? periodo : currentMonth;
+        String issuedPeriod = validPeriod(emision) ? emision : currentMonth;
+        var panel = getBillingPanelUseCase.execute(issuedPeriod);
+
+        // Construir las opciones antes de filtrar para que siempre se pueda volver a otros meses.
+        var months = new TreeSet<String>(Comparator.reverseOrder());
+        months.add(currentMonth);
+        months.add(period);
+        months.add(issuedPeriod);
+        months.remove("todos");
+        panel.pendientes().stream().filter(row -> row.travelDate() != null)
+                .forEach(row -> months.add(YearMonth.from(row.travelDate()).toString()));
+        panel.emitidas().stream().filter(row -> row.createdAt() != null)
+                .forEach(row -> months.add(YearMonth.from(row.createdAt()).toString()));
+        model.addAttribute("billingMonths", months);
         model.addAttribute("period", period);
-        var panel = getBillingPanelUseCase.execute();
-        model.addAttribute("pendingMonths", panel.pendientes().stream()
-                .filter(row -> row.travelDate() != null)
-                .map(row -> YearMonth.from(row.travelDate()).toString()).distinct().sorted().toList());
-        model.addAttribute("panel", panel.forPendingPeriod(period));
+        model.addAttribute("issuedPeriod", issuedPeriod);
+        model.addAttribute("panel", panel.forPendingPeriod(period).forIssuedPeriod(issuedPeriod));
         return "facturacion";
     }
 
@@ -59,6 +76,7 @@ public class BillingViewController {
             @RequestParam BigDecimal monto,
             @RequestParam(defaultValue = "false") boolean parcial,
             @RequestParam(required = false) String periodo,
+            @RequestParam(required = false) String emision,
             RedirectAttributes redirectAttributes) {
         try {
             invoicePersistenceService.updateBillingAmount(reservationId, monto, parcial);
@@ -66,14 +84,15 @@ public class BillingViewController {
         } catch (DomainValidationException | AgendaTripNotFoundException e) {
             redirectAttributes.addFlashAttribute("error", e.getMessage());
         }
-        return redirectToPanel(periodo, redirectAttributes);
+        return redirectToPanel(periodo, emision, redirectAttributes);
     }
 
     private boolean validPeriod(String period) {
         return period != null && (period.equals("todos") || period.matches("[0-9]{4}-(0[1-9]|1[0-2])"));
     }
 
-    private String redirectToPanel(String period, RedirectAttributes attributes) {
+    private String redirectToPanel(String period, String emision, RedirectAttributes attributes) {
+        if (validPeriod(emision)) attributes.addAttribute("emision", emision);
         if (validPeriod(period)) {
             attributes.addAttribute("periodo", period);
         }
@@ -98,11 +117,12 @@ public class BillingViewController {
             @RequestParam("pdf") MultipartFile pdf,
             @RequestParam BigDecimal montoPdf,
             @RequestParam(required = false) String periodo,
+            @RequestParam(required = false) String emision,
             RedirectAttributes redirectAttributes) {
         try {
             if (pdf == null || pdf.isEmpty()) {
                 redirectAttributes.addFlashAttribute("error", "Tenés que adjuntar el PDF de la factura.");
-                return redirectToPanel(periodo, redirectAttributes);
+                return redirectToPanel(periodo, emision, redirectAttributes);
             }
             Invoice invoice = issueInvoiceUseCase.issue(reservationId, pdf.getBytes(), montoPdf);
             if (Boolean.TRUE.equals(invoice.getSentViaWhatsapp())) {
@@ -117,13 +137,15 @@ public class BillingViewController {
             log.error("Error al emitir la factura para la reserva {}", reservationId, e);
             redirectAttributes.addFlashAttribute("error", "No se pudo emitir la factura: " + e.getMessage());
         }
-        return redirectToPanel(periodo, redirectAttributes);
+        return redirectToPanel(periodo, emision, redirectAttributes);
     }
 
     /** Reenvía por WhatsApp una factura ya emitida. */
     @PostMapping("/reenviar/{invoiceId}")
     public String reenviar(@PathVariable UUID invoiceId,
-            @RequestParam(required = false) String periodo, RedirectAttributes redirectAttributes) {
+            @RequestParam(required = false) String periodo,
+            @RequestParam(required = false) String emision,
+            RedirectAttributes redirectAttributes) {
         try {
             Invoice invoice = issueInvoiceUseCase.resend(invoiceId);
             if (Boolean.TRUE.equals(invoice.getSentViaWhatsapp())) {
@@ -137,6 +159,6 @@ public class BillingViewController {
             log.error("Error al reenviar la factura {}", invoiceId, e);
             redirectAttributes.addFlashAttribute("error", "No se pudo reenviar la factura: " + e.getMessage());
         }
-        return redirectToPanel(periodo, redirectAttributes);
+        return redirectToPanel(periodo, emision, redirectAttributes);
     }
 }
