@@ -58,16 +58,16 @@
                     <label class="form-label fw-semibold" for="billing-period">Mes del viaje pendiente</label>
                     <select class="form-select" id="billing-period">
                         <option value="todos" th:selected="${period == 'todos'}">Todos los meses</option>
-                        <option th:each="month : ${billingMonths}" th:value="${month}"
-                                th:selected="${period == month}" th:text="${month}"></option>
+                        <option th:each="month : ${billingMonths}" th:value="${month.value}"
+                                th:selected="${period == month.value}" th:text="${month.label}"></option>
                     </select>
                 </div>
                 <div class="col-md-3">
                     <label class="form-label fw-semibold" for="issued-period">Mes de emisión</label>
                     <select id="issued-period" class="form-select">
                         <option value="todos" th:selected="${issuedPeriod == 'todos'}">Todos los meses</option>
-                        <option th:each="month : ${billingMonths}" th:value="${month}"
-                                th:selected="${issuedPeriod == month}" th:text="${month}"></option>
+                        <option th:each="month : ${billingMonths}" th:value="${month.value}"
+                                th:selected="${issuedPeriod == month.value}" th:text="${month.label}"></option>
                     </select>
                 </div>
                 <div class="col-md-3">

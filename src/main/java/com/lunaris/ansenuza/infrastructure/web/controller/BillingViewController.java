@@ -8,6 +8,7 @@ import java.util.Comparator;
 import com.lunaris.ansenuza.application.usecase.InvoicePersistenceService;
 import com.lunaris.ansenuza.domain.exception.DomainValidationException;
 import com.lunaris.ansenuza.domain.exception.AgendaTripNotFoundException;
+import com.lunaris.ansenuza.infrastructure.web.dto.billing.BillingPanelView.MonthOption;
 import com.lunaris.ansenuza.shared.ArgentinaTime;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
@@ -64,7 +65,7 @@ public class BillingViewController {
                 .forEach(row -> months.add(YearMonth.from(row.travelDate()).toString()));
         panel.emitidas().stream().filter(row -> row.createdAt() != null)
                 .forEach(row -> months.add(YearMonth.from(row.createdAt()).toString()));
-        model.addAttribute("billingMonths", months);
+        model.addAttribute("billingMonths", months.stream().map(MonthOption::from).toList());
         model.addAttribute("period", period);
         model.addAttribute("issuedPeriod", issuedPeriod);
         model.addAttribute("panel", panel.forPendingPeriod(period).forIssuedPeriod(issuedPeriod));

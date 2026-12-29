@@ -168,7 +168,13 @@ class RecurringBookingRegressionTest {
         String current = java.time.YearMonth.from(com.lunaris.ansenuza.shared.ArgentinaTime.today()).toString();
         assertThat(model.get("period")).isEqualTo(current);
         assertThat(model.get("issuedPeriod")).isEqualTo(current);
-        assertThat(model.get("billingMonths").toString()).contains(current, "2027-01");
+        assertThat((List<?>) model.get("billingMonths"))
+                .hasOnlyElementsOfType(BillingPanelView.MonthOption.class)
+                .map(BillingPanelView.MonthOption.class::cast)
+                .contains(BillingPanelView.MonthOption.from(current),
+                        new BillingPanelView.MonthOption("2026-12", "diciembre 2026"),
+                        new BillingPanelView.MonthOption("2027-01", "enero 2027"),
+                        new BillingPanelView.MonthOption("2027-02", "febrero 2027"));
         var initial = (BillingPanelView) model.get("panel");
         assertThat(initial.pendientes()).containsExactlyInAnyOrderElementsOf(all.pendientes().stream()
                 .filter(row -> row.travelDate().toString().startsWith(current)).toList());
