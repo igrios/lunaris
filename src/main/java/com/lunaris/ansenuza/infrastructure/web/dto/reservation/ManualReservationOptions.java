@@ -14,7 +14,33 @@ import lombok.Setter;
 @Getter
 @Setter
 public class ManualReservationOptions {
+    public enum Operation { CREATE, EDIT }
+
+    private Operation operation;
+    private java.util.UUID draftId;
+    private java.util.UUID idempotencyKey;
+    private String bookingGroupCode;
     private java.util.UUID reservationId;
+
+    public boolean hasIdentity() {
+        return operation != null || draftId != null || idempotencyKey != null || bookingGroupCode != null;
+    }
+
+    public void initializeIdentity() {
+        if (operation == null) operation = reservationId == null ? Operation.CREATE : Operation.EDIT;
+        if (draftId == null) draftId = java.util.UUID.randomUUID();
+        if (idempotencyKey == null) idempotencyKey = draftId;
+    }
+
+    public void validateIdentity() {
+        if (operation == null || (operation == Operation.EDIT
+                ? reservationId == null || bookingGroupCode == null || bookingGroupCode.isBlank()
+                : reservationId != null || bookingGroupCode != null && !bookingGroupCode.isBlank())) {
+            throw new com.lunaris.ansenuza.domain.exception.DomainValidationException(
+                    "Revisá la operación, la reserva y el grupo indicados.");
+        }
+        if (operation == Operation.CREATE) bookingGroupCode = null;
+    }
     private Boolean paymentVerified;
     private String paymentReceiptUrl;
     @NotNull

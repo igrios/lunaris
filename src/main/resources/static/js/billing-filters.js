@@ -9,7 +9,7 @@ function normalizeBillingSearch(value) {
     return (value || '').normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('es-AR').trim();
 }
 
-const months = new Set([currentMonth, period, ...billingRows.map(row => row.dataset.date?.slice(0, 7))]);
+const months = new Set([currentMonth, period, ...[...billingPeriod.options].map(option => option.value), ...billingRows.map(row => row.dataset.date?.slice(0, 7))]);
 const monthFormatter = new Intl.DateTimeFormat('es-AR', { year: 'numeric', month: 'long', timeZone: 'UTC' });
 billingPeriod.replaceChildren();
 [...months].filter(value => /^\d{4}-\d{2}$/.test(value)).sort().reverse().forEach(value => {
@@ -17,6 +17,10 @@ billingPeriod.replaceChildren();
 });
 billingPeriod.add(new Option('Todos los meses', 'todos'));
 billingPeriod.value = period;
+const issuedPeriod = document.querySelector('#issued-period');
+issuedPeriod.replaceChildren(...[...billingPeriod.options].map(option => option.cloneNode(true)));
+issuedPeriod.value = currentMonth;
+issuedPeriod.addEventListener('change', applyBillingFilters);
 
 function matchesBillingStatus(row) {
     const { billingRow, validated, partial } = row.dataset;
@@ -36,7 +40,8 @@ function applyBillingFilters() {
     const query = normalizeBillingSearch(billingSearch.value);
     for (const row of billingRows) {
         const { billingRow, date, name, code } = row.dataset;
-        const visible = (billingPeriod.value === 'todos' || date?.slice(0, 7) === billingPeriod.value)
+        const month = billingRow === 'pending' ? billingPeriod.value : issuedPeriod.value;
+        const visible = (month === 'todos' || date?.slice(0, 7) === month)
             && (normalizeBillingSearch(name).includes(query) || normalizeBillingSearch(code).includes(query))
             && matchesBillingStatus(row);
         row.classList.toggle('d-none', !visible);
@@ -49,11 +54,9 @@ function applyBillingFilters() {
 }
 
 billingPeriod.addEventListener('change', () => {
-    document.querySelectorAll('input[name="periodo"]').forEach(input => {
-        input.value = billingPeriod.value;
-        input.defaultValue = billingPeriod.value;
-    });
-    applyBillingFilters();
+    const url = new URL(window.location.href);
+    url.searchParams.set('periodo', billingPeriod.value);
+    window.location.assign(url);
 });
 billingSearch.addEventListener('input', applyBillingFilters);
 billingStatus.addEventListener('change', applyBillingFilters);

@@ -269,6 +269,10 @@
                     </div>
                     <fieldset class="mb-4">
                         <legend class="fs-5 fw-bold">Elegí el tipo de viaje</legend>
+                        <input type="hidden" name="operation" th:value="${reservation?.operation}">
+                        <input type="hidden" name="draftId" th:value="${reservation?.draftId}">
+                        <input type="hidden" name="idempotencyKey" th:value="${reservation?.idempotencyKey}">
+                        <input type="hidden" name="bookingGroupCode" th:value="${reservation?.bookingGroupCode}">
                         <input type="hidden" name="reservationId" th:value="${reservation?.reservationId}">
                         <input id="tripCategory" name="tripCategory" type="hidden" value="REGULAR"
                                th:value="${initialTripCategory == 'SPECIAL' ? 'SPECIAL' : 'REGULAR'}">
@@ -972,6 +976,10 @@
             const scheduledReturn = roundTrip && retornoProgramadoForm.checked;
             const payload = {
                 tripCategory: tripCategory.value,
+                operation: fields.get('operation') || null,
+                draftId: fields.get('draftId') || null,
+                idempotencyKey: fields.get('idempotencyKey') || null,
+                bookingGroupCode: fields.get('bookingGroupCode') || null,
                 reservationId: fields.get('reservationId') || null,
                 firstName: fields.get('firstName'),
                 lastName: fields.get('lastName'),

@@ -51,13 +51,19 @@ public class ChatController {
     }
 
     @GetMapping("/{phoneNumber}")
-    public String openChat(@PathVariable String phoneNumber, Model model) {
+    public String openChat(@PathVariable String phoneNumber, Model model,
+            @RequestParam(required = false) java.util.UUID draftId,
+            @RequestParam(required = false) java.util.UUID reservationId,
+            @RequestParam(defaultValue = "false") boolean fresh) {
         List<ChatMessage> historial = messageRepository.findByPhoneNumberOrderByTimestampAsc(phoneNumber);
 
         // 1. Datos del chat originales (Intactos para tu WebSocket actual)
         sessionRepository.findByPhoneNumber(phoneNumber)
                 .ifPresent(session -> model.addAttribute("session", session));
-        var prefill = assistedDrafts.prefill(phoneNumber);
+        var prefill = assistedDrafts.prefill(phoneNumber, draftId, reservationId, fresh);
+        model.addAttribute("editableTrips", assistedChat.choices(phoneNumber));
+        model.addAttribute("openDrafts", assistedDrafts.openDrafts(phoneNumber));
+        prefill.form().initializeIdentity();
         model.addAttribute("assistedForm", prefill.form());
         model.addAttribute("sourceMessage", prefill.sourceMessage());
         model.addAttribute("detectedPhone", prefill.detectedPhone());

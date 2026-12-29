@@ -11,4 +11,12 @@ public record BillingPanelView(
         long countMes,
         List<PendingInvoiceRow> pendientes,
         List<IssuedInvoiceRow> emitidas
-) {}
+) {
+    public BillingPanelView forPendingPeriod(String period) {
+        if ("todos".equals(period)) return this;
+        var month = java.time.YearMonth.parse(period);
+        return new BillingPanelView(ingresoHoy, countHoy, ingresoMes, countMes, pendientes.stream()
+                .filter(row -> row.travelDate() != null && month.equals(java.time.YearMonth.from(row.travelDate())))
+                .toList(), emitidas);
+    }
+}

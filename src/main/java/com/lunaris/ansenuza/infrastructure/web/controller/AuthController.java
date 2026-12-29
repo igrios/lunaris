@@ -52,21 +52,31 @@ public class AuthController {
             @RequestPart(value = "reservation", required = false) @Valid VerifyOtpRequest reservation,
             @RequestParam(value = "phone", required = false) String phone,
             @RequestParam(value = "code", required = false) String code,
+            @RequestParam(required = false) java.util.UUID reservationId,
+            @RequestParam(required = false) String bookingGroupCode,
+            @RequestParam(required = false) String reservationCode,
             @RequestPart(value = "receipt", required = false) MultipartFile receiptFile) {
         VerifyOtpRequest effectiveRequest = reservation != null
                 ? reservation : new VerifyOtpRequest(phone, code);
-        return verify(effectiveRequest, receiptFile);
+        return verify(effectiveRequest, receiptFile, new com.lunaris.ansenuza.application.usecase.ReceiptTarget(
+                reservationId, bookingGroupCode, reservationCode));
     }
 
     private TokenResponse verify(VerifyOtpRequest request, MultipartFile receiptFile) {
+        return verify(request, receiptFile, com.lunaris.ansenuza.application.usecase.ReceiptTarget.UNSPECIFIED);
+    }
+
+    private TokenResponse verify(VerifyOtpRequest request, MultipartFile receiptFile,
+            com.lunaris.ansenuza.application.usecase.ReceiptTarget target) {
         validateVerificationRequest(request);
         var result = otpService.verifyOtp(request.phone(), request.code());
+        var booking = new BookingVerificationData(request.travelDate(), request.departureSchedule(),
+                request.pickupLocality(), request.destination(), request.passengerCount(), request.tripType(),
+                request.totalAmount());
         var reservation = receiptFile != null && !receiptFile.isEmpty()
-                ? processPaymentReceiptUseCase.confirmOrCreateWebBooking(
-                        request.phone(), receiptFile, new BookingVerificationData(
-                                request.travelDate(), request.departureSchedule(),
-                                request.pickupLocality(), request.destination(),
-                                request.passengerCount(), request.tripType(), request.totalAmount()))
+                ? (target.equals(com.lunaris.ansenuza.application.usecase.ReceiptTarget.UNSPECIFIED)
+                        ? processPaymentReceiptUseCase.confirmOrCreateWebBooking(request.phone(), receiptFile, booking)
+                        : processPaymentReceiptUseCase.confirmOrCreateWebBooking(request.phone(), receiptFile, booking, target))
                 : request.travelDate() == null ? null
                 : createReservationUseCase.execute(new CreateReservationRequest(
                         null,

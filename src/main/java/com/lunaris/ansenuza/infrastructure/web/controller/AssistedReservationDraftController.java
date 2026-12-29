@@ -18,7 +18,9 @@ public class AssistedReservationDraftController {
     public String save(@RequestParam String sourcePhone,
             @RequestParam(defaultValue = "false") boolean returnToChat,
             @ModelAttribute CreateReservationForm form, RedirectAttributes redirect) {
+        if (form.hasIdentity()) form.validateIdentity();
         drafts.save(sourcePhone, form);
+        if (form.getDraftId() != null) redirect.addAttribute("draftId", form.getDraftId());
         redirect.addFlashAttribute("successMessage", "Borrador guardado. Podés completar los datos pendientes.");
         if (returnToChat) {
             redirect.addAttribute("phone", sourcePhone);

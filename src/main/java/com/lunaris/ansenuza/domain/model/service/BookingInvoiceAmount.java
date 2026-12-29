@@ -20,13 +20,15 @@ public final class BookingInvoiceAmount {
 
     public static Reservation primaryReservation(List<Reservation> legs, Reservation fallback) {
         String code = groupCode(fallback);
-        return legs.stream().filter(leg -> code.equals(leg.getReservationCode())).findFirst()
-                .orElseGet(() -> legs.stream()
-                        .filter(leg -> leg.getReservationCode() != null && leg.getReservationCode().endsWith("-IDA"))
-                        .findFirst().orElseGet(() -> legs.stream()
-                                .min(Comparator.comparing(Reservation::getReservationCode,
-                                        Comparator.nullsLast(Comparator.naturalOrder())))
-                                .orElse(fallback)));
+        // Si faltan fechas de viaje, conservar el orden de creación del itinerario.
+        boolean dated = legs.stream().allMatch(leg -> leg.getTravelDate() != null);
+        return legs.stream().min(Comparator
+                .comparing((Reservation leg) -> !code.equals(leg.getReservationCode()))
+                .thenComparing(leg -> dated ? leg.getTravelDate() : null,
+                        Comparator.nullsLast(Comparator.naturalOrder()))
+                .thenComparing(Reservation::getCreatedAt, Comparator.nullsLast(Comparator.naturalOrder()))
+                .thenComparing(Reservation::getReservationCode, Comparator.nullsLast(Comparator.naturalOrder())))
+                .orElse(fallback);
     }
 
     public static BigDecimal billableAmount(Reservation primary, List<Reservation> legs) {
@@ -51,9 +53,28 @@ public final class BookingInvoiceAmount {
         if (legs.stream().noneMatch(leg -> leg.getApprovedPaymentAmount() != null)) {
             return total(legs);
         }
-        return legs.stream().map(leg -> leg.getApprovedPaymentAmount() == null
-                ? zero(leg.getAmount()).add(zero(leg.getExtraAmount()))
-                : leg.getApprovedPaymentAmount()).reduce(BigDecimal.ZERO, BigDecimal::add);
+        var sharedBase = sharedBaseLeg(legs, legs.getFirst(), leg -> leg.getApprovedPaymentAmount() == null);
+        return legs.stream().map(leg -> leg.getApprovedPaymentAmount() != null
+                ? leg.getApprovedPaymentAmount() : contribution(leg, sharedBase))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
+    // La aprobación histórica puede estar en otro tramo, incluso si cambió el principal.
+    private static Reservation sharedBaseLeg(List<Reservation> legs, Reservation primary,
+            java.util.function.Predicate<Reservation> missing) {
+        for (Reservation leg : legs) {
+            if (leg.isAmountIsGroupTotal() && !missing.test(leg)
+                    && leg.getApprovedPaymentAmount().compareTo(zero(leg.getExtraAmount())) > 0) {
+                return leg;
+            }
+        }
+        if (missing.test(primary)) return primary;
+        return legs.stream().filter(missing).findFirst().orElse(primary);
+    }
+
+    private static BigDecimal contribution(Reservation leg, Reservation sharedBase) {
+        BigDecimal base = leg.isAmountIsGroupTotal() && leg != sharedBase ? BigDecimal.ZERO : zero(leg.getAmount());
+        return base.add(zero(leg.getExtraAmount()));
     }
 
     /** Fija el importe al aprobar y guarda la base compartida en un solo tramo. */
@@ -65,12 +86,11 @@ public final class BookingInvoiceAmount {
                     "El grupo tiene saldo pendiente. Registrá el pago completo antes de aprobarlo.");
         }
         BigDecimal agreed = total(legs);
+        java.util.function.Predicate<Reservation> missing = leg ->
+                leg.getApprovedPaymentAmount() == null || !leg.isPaymentValidatedForBilling();
+        Reservation sharedBase = sharedBaseLeg(legs, primary, missing);
         for (Reservation leg : legs) {
-            if (leg.getApprovedPaymentAmount() == null || !leg.isPaymentValidatedForBilling()) {
-                BigDecimal contribution = leg.isAmountIsGroupTotal() && leg != primary
-                        ? zero(leg.getExtraAmount()) : zero(leg.getAmount()).add(zero(leg.getExtraAmount()));
-                leg.setApprovedPaymentAmount(contribution);
-            }
+            if (missing.test(leg)) leg.setApprovedPaymentAmount(contribution(leg, sharedBase));
         }
         BigDecimal approved = approvedAmount(legs);
         BigDecimal billable = primary.getBillingAmount() == null ? agreed : primary.getBillingAmount();

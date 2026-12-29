@@ -113,8 +113,14 @@ public class ReservationService {
                 : reservationRepository.findReservationGroupForUpdate(code);
         if (group.isEmpty()) group = List.of(reservationRepository.findByIdForUpdate(input.getId())
                 .orElseThrow(() -> new DomainValidationException("La reserva no existe.")));
-        Reservation primary = group.stream().filter(r -> input.getId().equals(r.getId())).findFirst()
+        Reservation selected = group.stream().filter(r -> input.getId().equals(r.getId())).findFirst()
                 .orElseThrow(() -> new DomainValidationException("La reserva no pertenece al grupo."));
+        Reservation primary = BookingInvoiceAmount.primaryReservation(group, selected);
+        if (input.getBookingGroupCode() != null
+                && (!input.getBookingGroupCode().equals(BookingInvoiceAmount.groupCode(selected))
+                    || group.stream().anyMatch(leg -> !leg.getPassenger().getId().equals(input.getPassenger().getId())))) {
+            throw new DomainValidationException("La reserva no pertenece al grupo indicado.");
+        }
         if (group.size() != (Boolean.TRUE.equals(input.getRoundTrip()) ? 2 : 1)) {
             throw new DomainValidationException("Para sumar un regreso usá «Agregar regreso» en la edición manual. Los tramos existentes se conservan.");
         }

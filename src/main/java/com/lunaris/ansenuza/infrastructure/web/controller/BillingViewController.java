@@ -44,8 +44,13 @@ public class BillingViewController {
     public String panel(@RequestParam(required = false) String periodo, Model model) {
         String currentMonth = YearMonth.from(ArgentinaTime.today()).toString();
         model.addAttribute("currentMonth", currentMonth);
-        model.addAttribute("period", validPeriod(periodo) ? periodo : currentMonth);
-        model.addAttribute("panel", getBillingPanelUseCase.execute());
+        String period = validPeriod(periodo) ? periodo : "todos";
+        model.addAttribute("period", period);
+        var panel = getBillingPanelUseCase.execute();
+        model.addAttribute("pendingMonths", panel.pendientes().stream()
+                .filter(row -> row.travelDate() != null)
+                .map(row -> YearMonth.from(row.travelDate()).toString()).distinct().sorted().toList());
+        model.addAttribute("panel", panel.forPendingPeriod(period));
         return "facturacion";
     }
 

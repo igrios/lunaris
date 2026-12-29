@@ -242,23 +242,12 @@ public class UpdateReservationUseCase {
         ReservationUpdateState state = states.findById(code).orElseGet(() -> {
             ReservationUpdateState created = new ReservationUpdateState();
             created.setGroupCode(code);
-            Reservation root = group.stream().filter(r -> code.equals(r.getReservationCode())).findFirst()
-                    .orElseGet(() -> group.stream().filter(r -> (code + "-IDA").equals(r.getReservationCode()))
-                            .findFirst().orElseGet(() -> inferPrimary(group)));
+            Reservation root = BookingInvoiceAmount.primaryReservation(group, group.getFirst());
             created.setPrimaryReservationId(root.getId());
             created.setFingerprint(fingerprint(group));
             return states.save(created);
         });
         return new LockedGroup(code, group, state);
-    }
-
-    private Reservation inferPrimary(List<Reservation> group) {
-        var ordered = group.stream().sorted(Comparator.comparing(Reservation::getCreatedAt,
-                Comparator.nullsLast(Comparator.naturalOrder())).thenComparing(Reservation::getId)).toList();
-        if (ordered.size() > 1 && Objects.equals(ordered.get(0).getCreatedAt(), ordered.get(1).getCreatedAt())) {
-            throw new DomainValidationException("No se puede identificar la ida del grupo legado. Revisá su vinculación antes de editar.");
-        }
-        return ordered.getFirst();
     }
 
     private void synchronizeRevision(LockedGroup group) {
@@ -413,7 +402,12 @@ public class UpdateReservationUseCase {
     }
 
     private Reservation primary(LockedGroup group) {
-        return leg(group.legs(), group.state().getPrimaryReservationId());
+        Reservation stored = leg(group.legs(), group.state().getPrimaryReservationId());
+        // Estados históricos pudieron fijar -IDA aun cuando el viaje salía de Córdoba.
+        if (group.legs().size() != 2 || !group.legs().stream().allMatch(ReservationUpdateCapacityService::active)) {
+            return stored;
+        }
+        return BookingInvoiceAmount.primaryReservation(group.legs(), stored);
     }
 
     private Reservation leg(List<Reservation> group, UUID id) {

@@ -55,7 +55,7 @@ public class ProcessPaymentReceiptUseCase {
         }
 
         // 3. Recién ahora se abre una transacción corta para datos financieros.
-        if (receiptUrl != null) persistPaymentReceiptUseCase.execute(phoneNumber, receiptUrl);
+        if (receiptUrl != null && !linkReceipt(phoneNumber, receiptUrl)) return;
 
         messaging.sendText(phoneNumber,
                 "✅ *Comprobante recibido.*\n\nNuestro equipo verificará la transferencia y confirmará tu viaje a la brevedad.");
@@ -67,26 +67,35 @@ public class ProcessPaymentReceiptUseCase {
             throw new IllegalArgumentException("La URL del comprobante es obligatoria.");
         }
         liveChat.recordIncomingMessage(phoneNumber, receiptUrl);
-        persistPaymentReceiptUseCase.execute(phoneNumber, receiptUrl);
+        if (!linkReceipt(phoneNumber, receiptUrl)) return;
         messaging.sendText(phoneNumber,
                 "✅ *Comprobante recibido.*\n\nNuestro equipo verificará la transferencia y confirmará tu viaje a la brevedad.");
+    }
+
+    private boolean linkReceipt(String phone, String url) {
+        try {
+            persistPaymentReceiptUseCase.execute(phone, url);
+            return true;
+        } catch (ReceiptTarget.SelectionRequired e) {
+            messaging.sendText(phone, e.getMessage());
+            return false;
+        }
+    }
+
+    public Reservation confirmOrCreateWebBooking(String phone, MultipartFile file, BookingVerificationData data) {
+        return confirmOrCreateWebBooking(phone, file, data, ReceiptTarget.UNSPECIFIED);
     }
 
     public Reservation confirmOrCreateWebBooking(
             String phoneNumber,
             MultipartFile receiptFile,
-            BookingVerificationData bookingData) {
+            BookingVerificationData bookingData, ReceiptTarget target) {
         String normalizedPhone = com.lunaris.ansenuza.shared.PhoneUtils.normalizeArgentinePhone(phoneNumber);
         Passenger passenger = passengerRepository.findByPhone(normalizedPhone)
                 .orElseThrow(() -> new com.lunaris.ansenuza.domain.exception.DomainValidationException(
                         "No existe un pasajero para confirmar la reserva."));
-        Optional<Reservation> pendingReservation = reservationRepository
-                .findByPassengerOrderByTravelDateAscDepartureScheduleAscCreatedAtDesc(passenger)
-                .stream()
-                .filter(candidate -> "PENDING_PAYMENT".equals(candidate.getStatus())
-                        || "PAYMENT_RECEIVED".equals(candidate.getStatus())
-                        || "PENDING_VERIFICATION".equals(candidate.getStatus()))
-                .findFirst();
+        Optional<Reservation> pendingReservation = target.resolve(reservationRepository
+                .findByPassengerOrderByTravelDateAscDepartureScheduleAscCreatedAtDesc(passenger));
 
         if (pendingReservation.isEmpty()) {
             validateBookingData(bookingData);
@@ -99,8 +108,14 @@ public class ProcessPaymentReceiptUseCase {
         Reservation reservation = pendingReservation.orElseGet(() -> newWebReservation(passenger, bookingData));
         if (pendingReservation.isPresent()) {
             if (receiptUrl != null) {
-                persistPaymentReceiptUseCase.executeByReservationCode(
-                        reservation.getReservationCode(), receiptUrl, "PASSENGER_WEB");
+                if (reservation.getReservationCode() == null || !ReceiptTarget.UNSPECIFIED.equals(target)) {
+                    persistPaymentReceiptUseCase.executeForWeb(normalizedPhone, receiptUrl,
+                            new ReceiptTarget(reservation.getId(), reservation.getBookingGroupCode(),
+                                    reservation.getReservationCode()));
+                } else {
+                    persistPaymentReceiptUseCase.executeByReservationCode(
+                            reservation.getReservationCode(), receiptUrl, "PASSENGER_WEB");
+                }
                 return reservationRepository.findById(reservation.getId()).orElse(reservation);
             }
             return reservation;

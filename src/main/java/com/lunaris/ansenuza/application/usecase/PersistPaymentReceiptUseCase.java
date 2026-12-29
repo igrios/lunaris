@@ -27,35 +27,51 @@ public class PersistPaymentReceiptUseCase {
 
     @Transactional
     public void execute(String phoneNumber, String receiptUrl) {
-        Optional<Passenger> passenger = passengerRepository.findByPhone(phoneNumber);
+        execute(phoneNumber, receiptUrl, ReceiptTarget.UNSPECIFIED);
+    }
+
+    @Transactional
+    public void execute(String phoneNumber, String receiptUrl, ReceiptTarget target) {
+        Optional<Passenger> passenger = passengerRepository.findByPhone(phoneNumber)
+                .or(() -> passengerRepository.findByPhone(PhoneUtils.normalizeArgentinePhone(phoneNumber)));
         if (passenger.isEmpty()) {
             log.warn("[Bot Webhook] No existe ningún pasajero registrado con el teléfono: {}",
                     phoneNumber);
             return;
         }
 
-        Optional<Reservation> pending = reservationRepository
-                .findByPassengerOrderByTravelDateAscDepartureScheduleAscCreatedAtDesc(passenger.get())
-                .stream()
-                .filter(reservation -> "PENDING_PAYMENT".equals(reservation.getStatus()))
-                .findFirst();
+        Optional<Reservation> pending = target.resolve(reservationRepository
+                .findByPassengerOrderByTravelDateAscDepartureScheduleAscCreatedAtDesc(passenger.get()));
         if (pending.isEmpty()) {
             log.warn("[Bot Webhook] No se encontró ninguna reserva en PENDING_PAYMENT para el teléfono: {}",
                     phoneNumber);
             return;
         }
 
-        Reservation selected = pending.get();
-        String groupCode = selected.getBookingGroupCode() != null
-                && !selected.getBookingGroupCode().isBlank()
-                        ? selected.getBookingGroupCode()
-                        : paymentGroupCode(selected.getReservationCode());
-        List<Reservation> group = groupCode == null
-                ? List.of(selected)
+        link(pending.get(), receiptUrl, "PASSENGER_WHATSAPP");
+    }
+
+    @Transactional
+    public void executeForWeb(String phone, String receiptUrl, ReceiptTarget target) {
+        Passenger owner = passengerRepository.findByPhone(phone)
+                .orElseThrow(() -> new DomainValidationException("Pasajero inexistente."));
+        var selected = target.resolve(reservationRepository
+                .findByPassengerOrderByTravelDateAscDepartureScheduleAscCreatedAtDesc(owner))
+                .orElseThrow(() -> new DomainValidationException("La reserva ya no está pendiente."));
+        link(selected, receiptUrl, "PASSENGER_WEB");
+    }
+
+    private void link(Reservation selected, String receiptUrl, String triggeredBy) {
+        String groupCode = com.lunaris.ansenuza.domain.model.service.BookingInvoiceAmount.groupCode(selected);
+        List<Reservation> group = groupCode.startsWith("UUID:") ? List.of(selected)
                 : reservationRepository.findReservationGroupForUpdate(groupCode);
         if (group.isEmpty()) group = List.of(selected);
-        String receiptGroup = groupCode == null ? selected.getReservationCode() : groupCode;
-        if (reservationRepository.existsActiveReceiptInAnotherGroup(receiptUrl, receiptGroup)) {
+        if (group.stream().noneMatch(leg -> java.util.Objects.equals(leg.getId(), selected.getId()))
+                || group.stream().anyMatch(leg -> leg.getPassenger() == null || selected.getPassenger() == null
+                || !java.util.Objects.equals(leg.getPassenger().getId(), selected.getPassenger().getId()))) {
+            throw new DomainValidationException("El grupo no corresponde al pasajero seleccionado.");
+        }
+        if (reservationRepository.existsActiveReceiptInAnotherGroup(receiptUrl, groupCode)) {
             throw new DomainValidationException(
                     "El comprobante ya está vinculado a otra reserva activa.");
         }
@@ -70,7 +86,7 @@ public class PersistPaymentReceiptUseCase {
                 .reservationId(reservation.getId())
                 .eventType("PAYMENT_RECEIPT_LINKED")
                 .description("Comprobante recibido; pago pendiente de verificación.")
-                .triggeredBy("PASSENGER_WHATSAPP")
+                .triggeredBy(triggeredBy)
                 .build()));
         log.info("[Bot Webhook] Comprobante enlazado con éxito para código: {}",
                 selected.getReservationCode());
@@ -81,28 +97,7 @@ public class PersistPaymentReceiptUseCase {
             String triggeredBy) {
         Reservation selected = reservationRepository.findByReservationCodeForUpdate(reservationCode)
                 .orElseThrow(() -> new DomainValidationException("La reserva indicada no existe."));
-        String groupCode = selected.getBookingGroupCode() != null
-                && !selected.getBookingGroupCode().isBlank()
-                        ? selected.getBookingGroupCode() : paymentGroupCode(reservationCode);
-        List<Reservation> group = groupCode == null ? List.of(selected)
-                : reservationRepository.findByBookingGroupCodeForUpdate(groupCode);
-        if (group.isEmpty()) group = List.of(selected);
-        String receiptGroup = groupCode == null ? reservationCode : groupCode;
-        if (reservationRepository.existsActiveReceiptInAnotherGroup(receiptUrl, receiptGroup)) {
-            throw new DomainValidationException(
-                    "El comprobante ya está vinculado a otra reserva activa.");
-        }
-        for (Reservation reservation : group) {
-            reservation.setPaymentReceiptUrl(receiptUrl);
-            reservation.setPaymentVerified(false);
-            reservation.setStatus("PAYMENT_RECEIVED");
-            reservation.setPaymentExpiresAt(null);
-            reservationRepository.save(reservation);
-            reservationEventRepository.save(ReservationEvent.builder()
-                    .reservationId(reservation.getId()).eventType("PAYMENT_RECEIPT_LINKED")
-                    .description("Comprobante recibido; pago pendiente de verificación.")
-                    .triggeredBy(triggeredBy).build());
-        }
+        link(selected, receiptUrl, triggeredBy);
     }
 
     @Transactional
@@ -117,12 +112,6 @@ public class PersistPaymentReceiptUseCase {
             throw new org.springframework.security.access.AccessDeniedException(
                     "La reserva no pertenece al pasajero autenticado.");
         }
-        executeByReservationCode(reservationCode, receiptUrl, triggeredBy);
-    }
-
-    private String paymentGroupCode(String reservationCode) {
-        if (reservationCode == null || !(reservationCode.endsWith("-IDA")
-                || reservationCode.endsWith("-VUELTA"))) return null;
-        return reservationCode.replaceFirst("-(IDA|VUELTA)$", "");
+        link(selected, receiptUrl, triggeredBy);
     }
 }

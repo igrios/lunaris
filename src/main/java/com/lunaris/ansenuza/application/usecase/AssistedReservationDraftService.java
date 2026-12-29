@@ -14,7 +14,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
-@RequiredArgsConstructor
+@RequiredArgsConstructor(onConstructor_ = @org.springframework.beans.factory.annotation.Autowired)
 public class AssistedReservationDraftService {
     private final com.lunaris.ansenuza.domain.repository.AssistedReservationDraftRepository drafts;
     private final ConversationSessionRepository sessions;
@@ -22,23 +22,48 @@ public class AssistedReservationDraftService {
     private final PassengerRepository passengers;
     private final AssistedChatService assisted;
     private final ObjectMapper json;
+    private final ManualBookingOperations operations;
+
+    public AssistedReservationDraftService(com.lunaris.ansenuza.domain.repository.AssistedReservationDraftRepository drafts,
+            ConversationSessionRepository sessions, ChatMessageRepository messages, PassengerRepository passengers,
+            AssistedChatService assisted, ObjectMapper json) {
+        this(drafts, sessions, messages, passengers, assisted, json, null);
+    }
 
     public record Prefill(CreateReservationForm form, String sourceMessage, String detectedPhone) {}
 
     @Transactional(readOnly = true)
+    public java.util.List<java.util.UUID> openDrafts(String phone) {
+        return operations.openDrafts(com.lunaris.ansenuza.shared.PhoneUtils.normalizeArgentinePhone(phone));
+    }
+
+    @Transactional(readOnly = true)
     public Prefill prefill(String phone) {
-        var session = sessions.findByPhoneNumber(phone).orElse(null);
+        return prefill(phone, null, null, false);
+    }
+
+    @Transactional(readOnly = true)
+    public Prefill prefill(String phone, java.util.UUID draftId, java.util.UUID reservationId, boolean fresh) {
+        String normalized = com.lunaris.ansenuza.shared.PhoneUtils.normalizeArgentinePhone(phone);
         CreateReservationForm form;
         try {
-            var draft = drafts.findFirstByPhone(com.lunaris.ansenuza.shared.PhoneUtils.normalizeArgentinePhone(phone)).orElse(null);
-            form = draft != null ? json.readValue(draft.getContent(), CreateReservationForm.class)
-                    : initialForm(phone, session);
+            String content = draftId != null ? operations.read(normalized, draftId)
+                    : fresh || reservationId != null ? null : drafts.findFirstByPhone(normalized)
+                            .map(com.lunaris.ansenuza.domain.model.AssistedReservationDraft::getContent).orElse(null);
+            form = content == null ? initialForm(phone, fresh ? null : sessions.findByPhoneNumber(phone).orElse(null), reservationId)
+                    : json.readValue(content, CreateReservationForm.class);
+            if (reservationId != null && !reservationId.equals(form.getReservationId())) {
+                throw new DomainValidationException("El borrador no pertenece a la reserva indicada.");
+            }
+            if (content != null && form.getReservationId() != null) validateGroup(phone, form);
+            // Los clientes anteriores siguen guardando por teléfono hasta abrir una vista nueva.
+            if (content == null || form.hasIdentity()) {
+                form.initializeIdentity();
+                form.validateIdentity();
+            }
         } catch (JsonProcessingException exception) {
             throw new DomainValidationException("No se pudo recuperar el borrador de reserva.");
         }
-        // Los borradores históricos también conservan ahora la identidad de la reserva editada.
-        var group = assisted.editableGroup(phone);
-        if (!group.isEmpty() && form.getReservationId() == null) form.setReservationId(group.getFirst().getId());
         String text = messages.findFirstByPhoneNumberAndFromOperatorFalseOrderByTimestampDescIdDesc(phone)
                 .map(message -> message.getMessageText()).orElse(null);
         var suggestions = FreeTextReservationExtractor.extract(text);
@@ -50,6 +75,11 @@ public class AssistedReservationDraftService {
     @Transactional
     public void save(String sourcePhone, CreateReservationForm form) {
         String draftPhone = com.lunaris.ansenuza.shared.PhoneUtils.normalizeArgentinePhone(sourcePhone);
+        if (form.hasIdentity()) {
+            form.validateIdentity();
+            form.initializeIdentity();
+            if (form.getReservationId() != null) validateGroup(sourcePhone, form);
+        }
         String payload;
         try {
             // Guardar la selección no modifica el pago real de la reserva.
@@ -59,6 +89,10 @@ public class AssistedReservationDraftService {
             throw new DomainValidationException("No se pudo guardar el borrador de reserva.");
         }
         if (payload.length() > 16000) throw new DomainValidationException("El borrador es demasiado extenso.");
+        if (form.getDraftId() != null) {
+            operations.saveDraft(draftPhone, form, payload);
+            return;
+        }
         var draft = drafts.findFirstByPhone(draftPhone).orElseGet(
                 com.lunaris.ansenuza.domain.model.AssistedReservationDraft::new);
         draft.setPhone(draftPhone);
@@ -67,8 +101,9 @@ public class AssistedReservationDraftService {
         drafts.saveAndFlush(draft);
     }
 
-    private CreateReservationForm initialForm(String phone, ConversationSession session) {
-        var data = assisted.prefill(phone);
+    private CreateReservationForm initialForm(String phone, ConversationSession session, java.util.UUID reservationId) {
+        var data = session == null || session.getReservationCode() != null || reservationId != null
+                ? ConversationSession.builder().phoneNumber(phone).passengerCount(1).build() : session;
         var form = new CreateReservationForm();
         form.setPhone(phone);
         form.setPickupAddress(data.getPickupAddress());
@@ -82,7 +117,8 @@ public class AssistedReservationDraftService {
         form.setCompanionNames(data.getCompanionNames());
         form.setRequiresInvoice(data.getRequiresInvoice());
         form.setCuil(data.getCuil());
-        passengers.findFirstByPhone(phone).ifPresentOrElse(passenger -> {
+        passengers.findFirstByPhone(phone).or(() -> passengers.findFirstByPhone(
+                com.lunaris.ansenuza.shared.PhoneUtils.normalizeArgentinePhone(phone))).ifPresentOrElse(passenger -> {
             form.setFirstName(passenger.getFirstName());
             form.setLastName(passenger.getLastName());
             form.setCuil(passenger.getCuil());
@@ -93,17 +129,22 @@ public class AssistedReservationDraftService {
                 if (name.length > 1) form.setLastName(name[1]);
             }
         });
-        if (session != null && session.getTripCategory() == TripCategory.SPECIAL) {
+        if (data == session && session.getTripCategory() == TripCategory.SPECIAL) {
             form.setTripCategory(TripCategory.SPECIAL);
             form.setOriginCustom(session.getOriginCustom());
             form.setDestinationCustom(session.getDestinationCustom());
             form.setCustomPrice(session.getCustomPrice());
             form.setCustomPriceIsTotal(true);
         }
-        var group = assisted.editableGroup(phone);
-        if (!group.isEmpty()) {
+        if (reservationId != null) {
+            var group = assisted.editableGroup(phone, reservationId);
             var trip = group.getFirst();
             form.setReservationId(trip.getId());
+            form.setFirstName(trip.getPassenger().getFirstName());
+            form.setLastName(trip.getPassenger().getLastName());
+            form.setCuil(trip.getPassenger().getCuil());
+            form.setPhone(trip.getPassenger().getPhone());
+            form.setBookingGroupCode(com.lunaris.ansenuza.domain.model.service.BookingInvoiceAmount.groupCode(trip));
             form.setTripCategory(trip.getTripCategory());
             form.setOriginCustom(trip.getOriginCustom());
             form.setDestinationCustom(trip.getDestinationCustom());
@@ -134,6 +175,13 @@ public class AssistedReservationDraftService {
                     .reduce(java.math.BigDecimal.ZERO, java.math.BigDecimal::add));
         }
         return form;
+    }
+
+    private void validateGroup(String phone, CreateReservationForm form) {
+        var trip = assisted.editableGroup(phone, form.getReservationId()).getFirst();
+        String code = com.lunaris.ansenuza.domain.model.service.BookingInvoiceAmount.groupCode(trip);
+        if (form.getOperation() == null && form.getBookingGroupCode() == null) form.setBookingGroupCode(code);
+        if (!code.equals(form.getBookingGroupCode())) throw new DomainValidationException("Grupo incorrecto.");
     }
 
     private static boolean blank(String value) {

@@ -24,7 +24,10 @@ public class ManualTripApiController {
     public ResponseEntity<List<AdminReservationApiController.AdminReservationResponse>> create(
             @Valid @RequestBody CreateReservationForm request) {
         var reservation = ManualTripWebMapper.toReservation(request);
-        var saved = request.getReservationId() == null || !reservation.isSpecialTrip()
+        var saved = request.hasIdentity()
+                ? create.submit(reservation, request.getReturnDepartureSchedule(), request,
+                        !reservation.isSpecialTrip() || request.getSpecialWhatsappAllowed() != null)
+                : request.getReservationId() == null || !reservation.isSpecialTrip()
                 ? create.execute(reservation, request.getReturnDepartureSchedule())
                 : create.execute(reservation, request.getReturnDepartureSchedule(), request.getSpecialWhatsappAllowed() != null);
         var body = saved.stream().map(AdminReservationApiController.AdminReservationResponse::from).toList();

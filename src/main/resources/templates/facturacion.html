@@ -56,16 +56,24 @@
             <div class="card-body row g-3" id="billing-filters"
                  th:attr="data-period=${period},data-current-month=${currentMonth}">
                 <div class="col-md-3">
-                    <label class="form-label fw-semibold" for="billing-period">Período</label>
+                    <label class="form-label fw-semibold" for="billing-period">Mes del viaje pendiente</label>
                     <select class="form-select" id="billing-period">
-                        <option th:value="${period}" th:text="${period == 'todos' ? 'Todos los meses' : period}"></option>
+                        <option value="todos" th:selected="${period == 'todos'}">Todos los meses</option>
+                        <option th:each="month : ${pendingMonths}" th:value="${month}"
+                                th:selected="${period == month}" th:text="${month}"></option>
                     </select>
                 </div>
-                <div class="col-md-5">
+                <div class="col-md-3">
+                    <label class="form-label fw-semibold" for="issued-period">Mes de emisión</label>
+                    <select id="issued-period" class="form-select">
+                        <option th:value="${currentMonth}" th:text="${currentMonth}"></option>
+                    </select>
+                </div>
+                <div class="col-md-3">
                     <label class="form-label fw-semibold" for="billing-search">Pasajero o código de reserva</label>
                     <input class="form-control" id="billing-search" type="search" placeholder="Buscar">
                 </div>
-                <div class="col-md-4">
+                <div class="col-md-3">
                     <label class="form-label fw-semibold" for="billing-status">Estado</label>
                     <select class="form-select" id="billing-status">
                         <option value="">Todos</option>
@@ -109,7 +117,6 @@
                         <tbody>
                             <tr th:each="row : ${panel.pendientes}"
                                 data-billing-row="pending"
-                                th:classappend="${period == 'todos' or (row.travelDate != null and #strings.startsWith(row.travelDate.toString(), period)) ? '' : 'd-none'}"
                                 th:attr="data-date=${row.travelDate},data-name=${row.passengerName},
                                          data-code=${row.reservationCode},data-validated=${row.paymentVerified},
                                          data-partial=${row.paymentPartial}">
@@ -217,7 +224,7 @@
                         </thead>
                         <tbody>
                             <tr th:each="inv : ${panel.emitidas}" data-billing-row="issued"
-                                th:classappend="${period == 'todos' or (inv.createdAt != null and #strings.startsWith(inv.createdAt.toString(), period)) ? '' : 'd-none'}"
+                                th:classappend="${inv.createdAt != null and #strings.startsWith(inv.createdAt.toString(), currentMonth) ? '' : 'd-none'}"
                                 th:attr="data-date=${inv.createdAt},data-name=${inv.passengerName},
                                          data-code=${inv.reservationCode}">
                                 <td>

@@ -82,7 +82,13 @@ public class ReservationViewController {
         return "reservation-form";
     }
 
-    @GetMapping(value = "/new", params = "promo!=true")
+    @GetMapping(value = "/new", params = {"promo!=true", "draftId"})
+    public String resumeDraft(@RequestParam String chatPhone, @RequestParam UUID draftId, Model model) {
+        model.addAttribute("requestedDraftId", draftId);
+        return newReservation(null, null, chatPhone, null, model);
+    }
+
+    @GetMapping(value = "/new", params = {"promo!=true", "!draftId"})
     public String newReservation(
             @RequestParam(required = false) TripCategory tripCategory,
             @RequestParam(required = false) Long sessionId,
@@ -119,7 +125,11 @@ public class ReservationViewController {
             }
         }
         if (chatPhone != null && !chatPhone.isBlank()) {
-            var prefill = assistedDrafts.prefill(chatPhone);
+            var prefill = model.getAttribute("requestedDraftId") instanceof UUID draftId
+                    ? assistedDrafts.prefill(chatPhone, draftId, null, false)
+                    : model.getAttribute("editedReservationId") instanceof UUID editId
+                            ? assistedDrafts.prefill(chatPhone, null, editId, false)
+                            : assistedDrafts.prefill(chatPhone);
             if (prefill != null) {
                 form = prefill.form();
                 tripCategory = form.getTripCategory();
@@ -128,11 +138,18 @@ public class ReservationViewController {
             }
             model.addAttribute("sourcePhone", chatPhone);
         }
+        form.initializeIdentity();
         if (form.getReservationId() != null) {
             var state = updateReservation.getPanelState(form.getReservationId());
+            String code = com.lunaris.ansenuza.domain.model.service.BookingInvoiceAmount.groupCode(state.primary());
+            if (form.getBookingGroupCode() == null) form.setBookingGroupCode(code);
+            form.validateIdentity();
+            if (!form.getReservationId().equals(state.primary().getId()) || !code.equals(form.getBookingGroupCode())) {
+                throw new DomainValidationException("La reserva seleccionada no coincide con el tramo principal.");
+            }
             model.addAttribute("manualEdit", state);
             form.setRoundTrip(!state.returns().isEmpty());
-            if (state.returns().size() == 1) {
+            if (state.returns().size() == 1 && !model.containsAttribute("requestedDraftId")) {
                 Reservation existingReturn = state.returns().getFirst();
                 form.setReturnDate(existingReturn.getTravelDate());
                 form.setReturnDepartureSchedule(existingReturn.getDepartureSchedule());
@@ -179,6 +196,7 @@ public class ReservationViewController {
         } catch (DomainValidationException | ReservationUpdateConflictException | ReservationNotFoundException exception) {
             redirect.addFlashAttribute("errorMessage", exception.getMessage());
         }
+        redirect.addFlashAttribute("editedReservationId", id);
         redirect.addAttribute("chatPhone", chatPhone);
         return "redirect:/reservations/new";
     }

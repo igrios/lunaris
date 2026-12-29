@@ -3,6 +3,7 @@ package com.lunaris.ansenuza.application.usecase;
 import com.lunaris.ansenuza.domain.model.ConversationSession;
 import com.lunaris.ansenuza.domain.model.Reservation;
 import com.lunaris.ansenuza.domain.model.ReservationSource;
+import com.lunaris.ansenuza.domain.model.service.ReservationUpdateCapacityService;
 import com.lunaris.ansenuza.domain.repository.ConversationSessionRepository;
 import com.lunaris.ansenuza.domain.repository.ReservationRepository;
 import com.lunaris.ansenuza.domain.model.service.WhatsAppConversationWindowService;
@@ -25,29 +26,36 @@ public class AssistedChatService {
     }
 
     @Transactional(readOnly = true)
-    public java.util.List<Reservation> editableGroup(String phone) {
+    public java.util.List<Reservation> choices(String phone) {
         String normalized = com.lunaris.ansenuza.shared.PhoneUtils.normalizeArgentinePhone(phone);
         var candidates = new java.util.ArrayList<>(reservations.findByPassengerPhone(phone));
         if (!phone.equals(normalized)) candidates.addAll(reservations.findByPassengerPhone(normalized));
-        var session = sessions.findByPhoneNumber(phone).orElse(null);
-        var selected = candidates.stream()
-                .filter(r -> r.getTravelDate() != null && !r.getTravelDate().isBefore(ArgentinaTime.now().toLocalDate()))
-                .filter(r -> !java.util.Set.of("CANCELLED", "CANCELED", "EXPIRED", "REJECTED", "COMPLETED")
-                        .contains(r.getStatus() == null ? "" : r.getStatus().toUpperCase(java.util.Locale.ROOT)))
-                .filter(r -> r.getTravelStatus() != Reservation.TravelStatus.COMPLETED
-                        && r.getTravelStatus() != Reservation.TravelStatus.REALIZED
-                        && r.getTravelStatus() != Reservation.TravelStatus.CANCELED)
-                .sorted(java.util.Comparator.comparing((Reservation r) -> session != null
-                        && java.util.Objects.equals(session.getReservationCode(), r.getReservationCode()) ? 0 : 1)
-                        .thenComparing(Reservation::getTravelDate))
-                .findFirst().orElse(null);
-        if (selected == null) return java.util.List.of();
-        var group = reservations.findReservationGroup(com.lunaris.ansenuza.domain.model.service.BookingInvoiceAmount.groupCode(selected));
+        return candidates.stream()
+                .filter(r -> r.getTravelDate() != null && !r.getTravelDate().isBefore(ArgentinaTime.today()))
+                .filter(r -> ReservationUpdateCapacityService.active(r) && !r.isInvoiceIssued())
+                .filter(r -> r.getTravelStatus() != Reservation.TravelStatus.REALIZED
+                        && r.getTravelStatus() != Reservation.TravelStatus.COMPLETED)
+                .collect(java.util.stream.Collectors.groupingBy(
+                        com.lunaris.ansenuza.domain.model.service.BookingInvoiceAmount::groupCode,
+                        java.util.LinkedHashMap::new, java.util.stream.Collectors.toList()))
+                .values().stream().map(group -> com.lunaris.ansenuza.domain.model.service.BookingInvoiceAmount
+                        .primaryReservation(group, group.getFirst())).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public java.util.List<Reservation> editableGroup(String phone, java.util.UUID id) {
+        var selected = choices(phone).stream().filter(r -> id.equals(r.getId())).findFirst()
+                .orElseThrow(() -> new com.lunaris.ansenuza.domain.exception.DomainValidationException(
+                        "La reserva no está disponible para este chat."));
+        var group = reservations.findReservationGroup(
+                com.lunaris.ansenuza.domain.model.service.BookingInvoiceAmount.groupCode(selected));
         if (group.isEmpty()) return java.util.List.of(selected);
-        return group.stream().sorted(java.util.Comparator.comparing(Reservation::getTravelDate,
-                java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()))
-                .thenComparing(Reservation::getCreatedAt, java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder())))
-                .toList();
+        if (group.stream().anyMatch(r -> !r.getPassenger().getId().equals(selected.getPassenger().getId()))
+                || !id.equals(com.lunaris.ansenuza.domain.model.service.BookingInvoiceAmount
+                        .primaryReservation(group, selected).getId())) {
+            throw new com.lunaris.ansenuza.domain.exception.DomainValidationException("Grupo de viaje incompatible.");
+        }
+        return group.stream().sorted(java.util.Comparator.comparing(r -> !id.equals(r.getId()))).toList();
     }
 
     @Transactional(readOnly = true)

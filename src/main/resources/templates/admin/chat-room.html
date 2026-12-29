@@ -114,8 +114,22 @@
 
                         <hr class="text-muted my-4">
 
+                        <div class="d-flex flex-wrap gap-2 mb-3">
+                            <a class="btn btn-outline-primary btn-sm"
+                               th:href="@{/admin/chat/{number}(number=${phone},fresh=true)}">Nueva reserva</a>
+                            <a class="btn btn-outline-secondary btn-sm" th:each="draft : ${openDrafts}"
+                               th:href="@{/admin/chat/{number}(number=${phone},draftId=${draft})}"
+                               th:text="|Retomar borrador ${#strings.substring(draft.toString(), 0, 8)}|"></a>
+                            <a class="btn btn-outline-secondary btn-sm" th:each="trip : ${editableTrips}"
+                               th:href="@{/admin/chat/{number}(number=${phone},reservationId=${trip.id})}"
+                               th:text="|Editar ${trip.reservationCode} · ${trip.travelDate}|"></a>
+                        </div>
                         <form id="formReservaManual" th:action="@{/admin/bot/monitor/cargar-reserva}" method="post">
 
+                            <input type="hidden" name="operation" th:value="${assistedForm?.operation}">
+                            <input type="hidden" name="draftId" th:value="${assistedForm?.draftId}">
+                            <input type="hidden" name="idempotencyKey" th:value="${assistedForm?.idempotencyKey}">
+                            <input type="hidden" name="bookingGroupCode" th:value="${assistedForm?.bookingGroupCode}">
                             <input type="hidden" name="reservationId" th:value="${assistedForm.reservationId}">
                             <div th:if="${assistedForm.reservationId != null}" class="alert alert-info small">Edición de la reserva existente. Se conservarán sus códigos y tramos.</div>
                             <label class="d-block small mb-2"><input type="checkbox" name="paymentVerified" value="true" th:checked="${assistedForm.paymentVerified}"> Pago validado por el operador</label>

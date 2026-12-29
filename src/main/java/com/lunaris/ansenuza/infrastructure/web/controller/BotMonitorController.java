@@ -276,7 +276,11 @@ public class BotMonitorController {
             ida.setNotes(options.getNotes() == null || options.getNotes().isBlank() ? notasAuditoria : options.getNotes());
 
             com.lunaris.ansenuza.infrastructure.web.mapper.ManualTripWebMapper.applyOptions(ida, options);
-            createManualReservation.execute(ida, options.getReturnDepartureSchedule());
+            if (options.hasIdentity()) {
+                createManualReservation.submit(ida, options.getReturnDepartureSchedule(), options, true);
+            } else {
+                createManualReservation.execute(ida, options.getReturnDepartureSchedule());
+            }
 
             redirectAttributes.addFlashAttribute("successMessage", "¡Reserva registrada con éxito!");
 
@@ -337,7 +341,11 @@ public class BotMonitorController {
             ida.setNotes(notes != null ? notes : "Cargado manualmente desde la administración web.");
 
             com.lunaris.ansenuza.infrastructure.web.mapper.ManualTripWebMapper.applyOptions(ida, options);
-            createManualReservation.execute(ida, returnDepartureSchedule);
+            if (options.hasIdentity()) {
+                createManualReservation.submit(ida, returnDepartureSchedule, options, true);
+            } else {
+                createManualReservation.execute(ida, returnDepartureSchedule);
+            }
 
             redirectAttributes.addFlashAttribute("successMessage", "¡Reserva manual creada correctamente!");
 
